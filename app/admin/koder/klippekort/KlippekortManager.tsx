@@ -91,6 +91,7 @@ export default function KlippekortManager() {
   const [editMessage, setEditMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
 
   async function loadBatches() {
     setLoading(true);
@@ -236,6 +237,31 @@ export default function KlippekortManager() {
       setEditMessage({ ok: false, text: "Kunne ikke lagre akkurat nå." });
     } finally {
       setSavingEdit(false);
+    }
+  }
+
+  /**
+   * Hurtig av/på-bryter direkte på raden – samme PATCH-endepunkt som
+   * "Rediger"-skjemaet bruker (se app/api/admin/klippekort-batches/[id]/route.ts),
+   * bare med ETT felt ({ active }) i stedet for alle feltene. Spart admin
+   * fra å måtte åpne hele redigeringsskjemaet bare for å slå en periode av/på.
+   */
+  async function handleToggleActive(b: KlippekortBatch) {
+    setTogglingId(b.id);
+    try {
+      const res = await fetch(`/api/admin/klippekort-batches/${b.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ active: !b.active }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        window.alert(data.error ?? "Kunne ikke endre status.");
+        return;
+      }
+      await loadBatches();
+    } finally {
+      setTogglingId(null);
     }
   }
 
@@ -470,6 +496,14 @@ export default function KlippekortManager() {
                           </div>
                         </div>
                         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className={styles.secondaryButton}
+                            disabled={togglingId === b.id}
+                            onClick={() => handleToggleActive(b)}
+                          >
+                            {togglingId === b.id ? "Endrer …" : b.active ? "Deaktiver" : "Aktiver"}
+                          </button>
                           <button type="button" className={styles.secondaryButton} onClick={() => startEdit(b)}>
                             Rediger
                           </button>
