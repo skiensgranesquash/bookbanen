@@ -170,6 +170,21 @@ export default function BookingCalendar({
   const opponentInputRef = useRef<HTMLInputElement | null>(null);
   const isTournamentBooking = showTournamentCode && tournamentCodeValid;
 
+  // Klippekort-kode (se lib/settings/klippekort.ts) – samme mønster som
+  // turneringskoden over, men beholder vanlig navn+telefon (koden erstatter
+  // KUN selve betalingen, se håndhevingen i app/api/squash/bookings/route.ts)
+  // – gjensidig utelukkende med turneringskoden (se useEffect-ene under).
+  const [showKlippekortCode, setShowKlippekortCode] = useState(false);
+  const [klippekortCode, setKlippekortCode] = useState("");
+  const [klippekortCodeValid, setKlippekortCodeValid] = useState(false);
+  const [checkingKlippekortCode, setCheckingKlippekortCode] = useState(false);
+  const isKlippekortBooking = showKlippekortCode && klippekortCodeValid;
+
+  // Kvittering på e-post – helt uavhengig av turnerings-/klippekort-kode,
+  // gjelder også dem (se receiptEmail i lib/db/types.ts).
+  const [wantsReceipt, setWantsReceipt] = useState(false);
+  const [receiptEmail, setReceiptEmail] = useState("");
+
   // Om gjentakende booking i det hele tatt er mulig fra den valgte
   // startdatoen (kun relevant i det sjeldne tilfellet at datoen ble valgt
   // FØR "Gjenta"-boksen ble huket av, og allerede ligger forbi klubbens
@@ -306,11 +321,57 @@ export default function BookingCalendar({
     };
   }, [tournamentCode]);
 
-  // En turneringskode gjelder KUN enkelttimer – skru av "gjentakende"
-  // automatisk hvis en gyldig kode tas i bruk mens den står huket av.
+  // Samme debounce-mønster som turneringskoden over, bare mot
+  // /api/squash/klippekort-code (se lib/settings/klippekort.ts).
   useEffect(() => {
-    if (isTournamentBooking && recurring) setRecurring(false);
-  }, [isTournamentBooking, recurring]);
+    const trimmed = klippekortCode.trim();
+    if (!trimmed) {
+      setKlippekortCodeValid(false);
+      setCheckingKlippekortCode(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setCheckingKlippekortCode(true);
+    const timeout = setTimeout(() => {
+      fetch(`/api/squash/klippekort-code?code=${encodeURIComponent(trimmed)}`, { signal: controller.signal })
+        .then((res) => res.json() as Promise<{ valid: boolean }>)
+        .then((data) => setKlippekortCodeValid(!!data.valid))
+        .catch(() => {
+          // Stillegående – kunden får bare ingen "gyldig kode"-bekreftelse ennå.
+        })
+        .finally(() => setCheckingKlippekortCode(false));
+    }, 400);
+
+    return () => {
+      clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [klippekortCode]);
+
+  // En turneringskode gjelder KUN enkelttimer – skru av "gjentakende"
+  // automatisk hvis en gyldig kode tas i bruk mens den står huket av. Det
+  // samme gjelder en klippekort-kode (se under).
+  useEffect(() => {
+    if ((isTournamentBooking || isKlippekortBooking) && recurring) setRecurring(false);
+  }, [isTournamentBooking, isKlippekortBooking, recurring]);
+
+  // Turneringskode og klippekort-kode er gjensidig utelukkende – skrur av
+  // den ene når den andre faktisk tas i bruk (gyldig kode), slik at man
+  // aldri kan ende opp i en tilstand der begge teller som aktive samtidig.
+  useEffect(() => {
+    if (isTournamentBooking && showKlippekortCode) {
+      setShowKlippekortCode(false);
+      setKlippekortCode("");
+    }
+  }, [isTournamentBooking]);
+  useEffect(() => {
+    if (isKlippekortBooking && showTournamentCode) {
+      setShowTournamentCode(false);
+      setTournamentCode("");
+      setOpponentName("");
+    }
+  }, [isKlippekortBooking]);
 
   // Oppdateres jevnlig slik at tidspunkter som akkurat passerte "nå" forsvinner
   // fra rutenettet uten at brukeren må laste siden på nytt.
@@ -458,6 +519,11 @@ export default function BookingCalendar({
       return;
     }
 
+    if (wantsReceipt && !receiptEmail.trim().includes("@")) {
+      setErrorMessage("Fyll inn en gyldig e-postadresse for kvitteringen, eller fjern avkrysningen.");
+      return;
+    }
+
     setSubmitting(true);
     setErrorMessage(null);
 
@@ -475,6 +541,8 @@ export default function BookingCalendar({
           phone: isTournamentBooking ? undefined : phone,
           tournamentCode: isTournamentBooking ? tournamentCode.trim() : undefined,
           opponentName: isTournamentBooking ? opponentName.trim() : undefined,
+          klippekortCode: isKlippekortBooking ? klippekortCode.trim() : undefined,
+          receiptEmail: wantsReceipt ? receiptEmail.trim() : undefined,
         }),
       });
       const data = (await res.json()) as {
@@ -762,6 +830,42 @@ export default function BookingCalendar({
               </div>
             )}
 
+            {selectedLabel && duration !== null && !recurring && !showTournamentCode && (
+              <div className={styles.durationPicker}>
+                <label className={styles.checkboxOption}>
+                  <input
+                    type="checkbox"
+                    checked={showKlippekortCode}
+                    onChange={(e) => {
+                      setShowKlippekortCode(e.target.checked);
+                      if (!e.target.checked) setKlippekortCode("");
+                    }}
+                  />
+                  Jeg vil bruke et klippekort
+                </label>
+
+                {showKlippekortCode && (
+                  <div className={styles.formRow} style={{ marginTop: 10 }}>
+                    <label htmlFor="klippekort-code-input">Klippekortkode</label>
+                    <input
+                      id="klippekort-code-input"
+                      type="text"
+                      value={klippekortCode}
+                      onChange={(e) => setKlippekortCode(e.target.value)}
+                      placeholder="F.eks. sol-tiger-fjord"
+                    />
+                    {klippekortCode.trim().length > 0 && !checkingKlippekortCode && (
+                      <p className={klippekortCodeValid ? styles.previewRowOk : styles.previewRowConflict}>
+                        {klippekortCodeValid
+                          ? "Gyldig kode – ett klipp brukes, ingen betaling nødvendig."
+                          : "Ugyldig eller utløpt kode, eller ingen klipp igjen."}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <p className={styles.subtitleText}>
               Trykk på et ledig klokkeslett og velg om du vil booke 30 minutter eller 1 time. Grønt er ledig, rødt er
               fysisk opptatt (sammenhengende opptatte halvtimer flyter sammen til én blokk).
@@ -842,6 +946,27 @@ export default function BookingCalendar({
             </div>
           )}
 
+          <div className={styles.formRow}>
+            <label className={styles.checkboxOption}>
+              <input
+                type="checkbox"
+                checked={wantsReceipt}
+                onChange={(e) => setWantsReceipt(e.target.checked)}
+              />
+              Send kvittering på e-post
+            </label>
+            {wantsReceipt && (
+              <input
+                type="email"
+                value={receiptEmail}
+                onChange={(e) => setReceiptEmail(e.target.value)}
+                placeholder="din@epost.no"
+                style={{ marginTop: 8 }}
+                autoComplete="email"
+              />
+            )}
+          </div>
+
           {errorMessage && <p className={styles.error}>{errorMessage}</p>}
         </form>
       )}
@@ -865,7 +990,7 @@ export default function BookingCalendar({
           >
             <div className={styles.floatingBarSummary}>
               <span className={styles.floatingBarPrice}>
-                {isTournamentBooking ? "Gratis" : formatPriceOre(totalPrice)}
+                {isTournamentBooking || isKlippekortBooking ? "Gratis" : formatPriceOre(totalPrice)}
               </span>
               <span className={styles.floatingBarMeta}>
                 {formatOslo(date, "EEE d. MMM")}, kl. {selectedLabel}
@@ -889,13 +1014,15 @@ export default function BookingCalendar({
               disabled={submitting || !canStartPayment}
             >
               {submitting ? (
-                isTournamentBooking ? (
+                isTournamentBooking || isKlippekortBooking ? (
                   "Booker …"
                 ) : (
                   "Starter Vipps …"
                 )
               ) : isTournamentBooking ? (
                 "Bekreft booking (turnering)"
+              ) : isKlippekortBooking ? (
+                "Bekreft booking (klippekort)"
               ) : (
                 <>
                   Betal {formatPriceOre(totalPrice)} med

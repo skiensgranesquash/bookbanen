@@ -22,6 +22,8 @@
  * eksplisitt til de riktige literal-typene via `as GroupRow`/`as SlotRow`,
  * så dette er trygt.
  */
+type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];
+
 export type Database = {
   __InternalSupabase: {
     PostgrestVersion: string;
@@ -42,6 +44,8 @@ export type Database = {
           note: string | null;
           opponent_name: string | null;
           tournament_id: string | null;
+          klippekort_id: string | null;
+          receipt_email: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -58,6 +62,8 @@ export type Database = {
           note?: string | null;
           opponent_name?: string | null;
           tournament_id?: string | null;
+          klippekort_id?: string | null;
+          receipt_email?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -74,6 +80,8 @@ export type Database = {
           note?: string | null;
           opponent_name?: string | null;
           tournament_id?: string | null;
+          klippekort_id?: string | null;
+          receipt_email?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -190,6 +198,111 @@ export type Database = {
           created_at?: string;
         };
         Relationships: [];
+      };
+      klippekort_batches: {
+        Row: {
+          id: string;
+          name: string;
+          active: boolean;
+          start_date: string;
+          end_date: string;
+          /** jsonb-array { id, quantity, priceOre }[] – se migrations/0008_add_klippekort.sql. */
+          packages: Json;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          name: string;
+          active?: boolean;
+          start_date: string;
+          end_date: string;
+          packages?: Json;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          name?: string;
+          active?: boolean;
+          start_date?: string;
+          end_date?: string;
+          packages?: Json;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      klippekort: {
+        Row: {
+          id: string;
+          status: string;
+          batch_id: string | null;
+          batch_name: string;
+          quantity: number;
+          remaining_klipp: number;
+          price_ore: number;
+          code: string;
+          buyer_name: string;
+          buyer_phone: string;
+          buyer_email: string;
+          personal_message: string | null;
+          valid_from: string;
+          valid_to: string;
+          payment_reference: string;
+          hold_expires_at: string | null;
+          reminder_sent_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id: string;
+          status?: string;
+          batch_id?: string | null;
+          batch_name: string;
+          quantity: number;
+          remaining_klipp: number;
+          price_ore: number;
+          code: string;
+          buyer_name: string;
+          buyer_phone: string;
+          buyer_email: string;
+          personal_message?: string | null;
+          valid_from: string;
+          valid_to: string;
+          payment_reference: string;
+          hold_expires_at?: string | null;
+          reminder_sent_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          status?: string;
+          batch_id?: string | null;
+          batch_name?: string;
+          quantity?: number;
+          remaining_klipp?: number;
+          price_ore?: number;
+          code?: string;
+          buyer_name?: string;
+          buyer_phone?: string;
+          buyer_email?: string;
+          personal_message?: string | null;
+          valid_from?: string;
+          valid_to?: string;
+          payment_reference?: string;
+          hold_expires_at?: string | null;
+          reminder_sent_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "klippekort_batch_id_fkey";
+            columns: ["batch_id"];
+            isOneToOne: false;
+            referencedRelation: "klippekort_batches";
+            referencedColumns: ["id"];
+          },
+        ];
       };
     };
     Views: Record<string, never>;

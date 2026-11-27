@@ -10,6 +10,9 @@ import type {
   BookingSlot,
   BookingStatus,
   CreateResult,
+  Klippekort,
+  KlippekortBatch,
+  KlippekortStatus,
   ListGroupsFilter,
   NewBookingGroupInput,
   TimeRange,
@@ -36,13 +39,23 @@ interface DbShape {
   bookingSlots: BookingSlot[];
   adminUsers: AdminUser[];
   tournaments: Tournament[];
+  klippekortBatches: KlippekortBatch[];
+  klippekorts: Klippekort[];
   settings: Record<string, string>;
 }
 
 const DB_PATH = path.join(process.cwd(), "data", "db.json");
 
 function emptyDb(): DbShape {
-  return { bookingGroups: [], bookingSlots: [], adminUsers: [], tournaments: [], settings: {} };
+  return {
+    bookingGroups: [],
+    bookingSlots: [],
+    adminUsers: [],
+    tournaments: [],
+    klippekortBatches: [],
+    klippekorts: [],
+    settings: {},
+  };
 }
 
 /** Eldre lagrede bookinger (fra før `source`/`opponentName`-feltene fantes) mangler dem – `source` regnes da som en vanlig kundebooking, `opponentName` som null (ikke en turneringsbooking). */
@@ -52,6 +65,8 @@ function normalizeGroup(group: BookingGroup): BookingGroup {
     source: group.source ?? "customer",
     opponentName: group.opponentName ?? null,
     tournamentId: group.tournamentId ?? null,
+    klippekortId: group.klippekortId ?? null,
+    receiptEmail: group.receiptEmail ?? null,
   };
 }
 
@@ -69,6 +84,8 @@ async function loadDb(): Promise<DbShape> {
       bookingSlots: parsed.bookingSlots ?? [],
       adminUsers: parsed.adminUsers ?? [],
       tournaments: parsed.tournaments ?? [],
+      klippekortBatches: parsed.klippekortBatches ?? [],
+      klippekorts: parsed.klippekorts ?? [],
       settings: parsed.settings ?? {},
     };
   } catch (err) {
@@ -154,6 +171,8 @@ async function createGroupWithSlotsInternal(
     note: input.note ?? null,
     opponentName: input.opponentName ?? null,
     tournamentId: input.tournamentId ?? null,
+    klippekortId: input.klippekortId ?? null,
+    receiptEmail: input.receiptEmail ?? null,
     createdAt: now,
     updatedAt: now,
   };
@@ -328,7 +347,7 @@ export const localRepository: BookingRepository = {
     });
   },
 
-  async createTournamentBooking({ customerName, opponentName, tournamentId, range }) {
+  async createTournamentBooking({ customerName, opponentName, tournamentId, receiptEmail, range }) {
     return withLock(async () => {
       const db = await loadDb();
       const { db: nextDb, result } = await createGroupWithSlotsInternal(db, {
@@ -342,6 +361,7 @@ export const localRepository: BookingRepository = {
         note: null,
         opponentName,
         tournamentId,
+        receiptEmail: receiptEmail ?? null,
         slots: [{ courtId: "1", startTime: range.startTime, endTime: range.endTime }],
       });
 
@@ -350,6 +370,48 @@ export const localRepository: BookingRepository = {
         const created = nextDb.bookingGroups.find((g) => g.id === result.group.id);
         if (created) created.status = "confirmed";
         result.group.status = "confirmed";
+        await saveDb(nextDb);
+      }
+
+      return result;
+    });
+  },
+
+  async redeemKlippekortForBooking({ klippekortId, customerName, customerPhone, receiptEmail, range }) {
+    return withLock(async () => {
+      const db = await loadDb();
+      const klippekort = db.klippekorts.find((k) => k.id === klippekortId);
+      if (!klippekort || klippekort.remainingKlipp < 1) {
+        return { ok: false, noKlippLeft: true } as const;
+      }
+
+      const { db: nextDb, result } = await createGroupWithSlotsInternal(db, {
+        id: randomUUID(),
+        kind: "single",
+        source: "customer",
+        customerName,
+        customerPhone,
+        totalAmountOre: 0,
+        holdExpiresAt: null,
+        note: null,
+        klippekortId,
+        receiptEmail: receiptEmail ?? null,
+        slots: [{ courtId: "1", startTime: range.startTime, endTime: range.endTime }],
+      });
+
+      if (result.ok) {
+        const created = nextDb.bookingGroups.find((g) => g.id === result.group.id);
+        if (created) created.status = "confirmed";
+        result.group.status = "confirmed";
+
+        // Trekk klippet i den NYE databasekopien (nextDb) – den som faktisk
+        // skrives til disk under – i SAMME withLock-blokk som selve
+        // bookingen, slik at ingen annen forespørsel kan rekke inn mellom
+        // sjekken over og trekket her (det er nøyaktig det withLock-køen
+        // finnes for).
+        const nextKlippekort = nextDb.klippekorts.find((k) => k.id === klippekortId);
+        if (nextKlippekort) nextKlippekort.remainingKlipp -= 1;
+
         await saveDb(nextDb);
       }
 
@@ -537,6 +599,155 @@ export const localRepository: BookingRepository = {
       if (!exists) throw new Error("Fant ingen turnering med denne iden.");
       db.tournaments = db.tournaments.filter((t) => t.id !== id);
       await saveDb(db);
+    });
+  },
+
+  async listKlippekortBatches() {
+    const db = await loadDb();
+    return [...db.klippekortBatches].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  async createKlippekortBatch(input) {
+    return withLock(async () => {
+      const db = await loadDb();
+      const batch: KlippekortBatch = {
+        id: randomUUID(),
+        name: input.name,
+        active: input.active,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        packages: input.packages.map((p) => ({ id: randomUUID(), quantity: p.quantity, priceOre: p.priceOre })),
+        createdAt: new Date().toISOString(),
+      };
+      db.klippekortBatches.push(batch);
+      await saveDb(db);
+      return batch;
+    });
+  },
+
+  async updateKlippekortBatch(id, patch) {
+    return withLock(async () => {
+      const db = await loadDb();
+      const batch = db.klippekortBatches.find((b) => b.id === id);
+      if (!batch) throw new Error("Fant ingen klippekort-periode med denne iden.");
+      if (patch.name !== undefined) batch.name = patch.name;
+      if (patch.active !== undefined) batch.active = patch.active;
+      if (patch.startDate !== undefined) batch.startDate = patch.startDate;
+      if (patch.endDate !== undefined) batch.endDate = patch.endDate;
+      if (patch.packages !== undefined) {
+        batch.packages = patch.packages.map((p) => ({ id: randomUUID(), quantity: p.quantity, priceOre: p.priceOre }));
+      }
+      await saveDb(db);
+      return batch;
+    });
+  },
+
+  async deleteKlippekortBatch(id) {
+    return withLock(async () => {
+      const db = await loadDb();
+      const exists = db.klippekortBatches.some((b) => b.id === id);
+      if (!exists) throw new Error("Fant ingen klippekort-periode med denne iden.");
+      db.klippekortBatches = db.klippekortBatches.filter((b) => b.id !== id);
+      await saveDb(db);
+    });
+  },
+
+  async createKlippekortPurchase(input) {
+    return withLock(async () => {
+      const db = await loadDb();
+      const now = new Date().toISOString();
+      const klippekort: Klippekort = {
+        id: input.id,
+        status: "pending",
+        batchId: input.batchId,
+        batchName: input.batchName,
+        quantity: input.quantity,
+        remainingKlipp: input.quantity,
+        priceOre: input.priceOre,
+        code: input.code,
+        buyerName: input.buyerName,
+        buyerPhone: input.buyerPhone,
+        buyerEmail: input.buyerEmail,
+        personalMessage: input.personalMessage,
+        validFrom: input.validFrom,
+        validTo: input.validTo,
+        paymentReference: input.id,
+        holdExpiresAt: input.holdExpiresAt,
+        reminderSentAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.klippekorts.push(klippekort);
+      await saveDb(db);
+      return klippekort;
+    });
+  },
+
+  async getKlippekortByReference(reference) {
+    const db = await loadDb();
+    return db.klippekorts.find((k) => k.id === reference) ?? null;
+  },
+
+  async updateKlippekortStatus(reference, next, expectedCurrent) {
+    return withLock(async () => {
+      const db = await loadDb();
+      const klippekort = db.klippekorts.find((k) => k.id === reference);
+      if (!klippekort) return null;
+      if (klippekort.status !== expectedCurrent) return klippekort;
+
+      klippekort.status = next;
+      klippekort.updatedAt = new Date().toISOString();
+      if (next !== "pending") klippekort.holdExpiresAt = null;
+
+      await saveDb(db);
+      return klippekort;
+    });
+  },
+
+  async expireStaleKlippekortHolds() {
+    await withLock(async () => {
+      const db = await loadDb();
+      const now = Date.now();
+      let changed = false;
+
+      for (const klippekort of db.klippekorts) {
+        if (
+          klippekort.status === "pending" &&
+          klippekort.holdExpiresAt &&
+          new Date(klippekort.holdExpiresAt).getTime() < now
+        ) {
+          klippekort.status = "expired";
+          klippekort.holdExpiresAt = null;
+          klippekort.updatedAt = new Date().toISOString();
+          changed = true;
+        }
+      }
+
+      if (changed) await saveDb(db);
+    });
+  },
+
+  async getKlippekortByCode(code) {
+    const db = await loadDb();
+    const normalized = code.trim().toLowerCase();
+    return db.klippekorts.find((k) => k.status === "confirmed" && k.code.toLowerCase() === normalized) ?? null;
+  },
+
+  async listKlippekortDueForReminder(cutoffDateInclusive) {
+    const db = await loadDb();
+    return db.klippekorts.filter(
+      (k) => k.status === "confirmed" && k.remainingKlipp > 0 && !k.reminderSentAt && k.validTo <= cutoffDateInclusive
+    );
+  },
+
+  async markKlippekortReminderSent(id) {
+    return withLock(async () => {
+      const db = await loadDb();
+      const klippekort = db.klippekorts.find((k) => k.id === id);
+      if (klippekort) {
+        klippekort.reminderSentAt = new Date().toISOString();
+        await saveDb(db);
+      }
     });
   },
 

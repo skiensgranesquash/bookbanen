@@ -27,6 +27,7 @@ import { getPricingSettings, priceForDuration } from "@/lib/settings/pricing";
 import { getRecurringCutoffDate, getRecurringMaxWeeks } from "@/lib/settings/recurringLimit";
 import { getEffectiveSingleBookingMaxDate } from "@/lib/settings/singleBookingLimit";
 import { findValidTournamentByCode } from "@/lib/settings/tournament";
+import { findValidKlippekortByCode } from "@/lib/settings/klippekort";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +49,21 @@ interface CreateBookingBody {
   tournamentCode?: string;
   /** Kun relevant sammen med tournamentCode – hvem kunden møter. */
   opponentName?: string;
+  /**
+   * Klippekortkode (se lib/settings/klippekort.ts) – satt betyr at kunden
+   * booker med ett klipp fra et klippekort i stedet for å betale. I
+   * motsetning til en turneringsbooking beholdes vanlig navn+telefon (ingen
+   * erstatning for `phone`) – koden erstatter KUN selve betalingen. Kun
+   * enkelttimer er lov, og kan ikke kombineres med tournamentCode.
+   */
+  klippekortCode?: string;
+  /**
+   * Satt kun hvis kunden krysset av for "Send kvittering på e-post" i
+   * bookingskjemaet – helt uavhengig av turnerings-/klippekort-kode, gjelder
+   * også dem. Lagres på selve BookingGroup (se receiptEmail i
+   * lib/db/types.ts) og sender én samlekvittering (se lib/reconcile.ts).
+   */
+  receiptEmail?: string;
 }
 
 /**
@@ -85,12 +101,24 @@ export async function POST(request: NextRequest) {
   const tournamentCode = body.tournamentCode?.trim() ?? "";
   const opponentNameInput = body.opponentName?.trim() ?? "";
   const isTournamentBooking = tournamentCode.length > 0;
+  const klippekortCode = body.klippekortCode?.trim() ?? "";
+  const isKlippekortBooking = klippekortCode.length > 0;
+  const receiptEmail = body.receiptEmail?.trim() ?? "";
 
-  if (isTournamentBooking && mode !== "single") {
+  if (isTournamentBooking && isKlippekortBooking) {
     return NextResponse.json(
-      { error: "Turneringskode kan bare brukes på enkelttimer, ikke gjentakende bookinger." },
+      { error: "Kan ikke bruke både turneringskode og klippekortkode samtidig." },
       { status: 400 }
     );
+  }
+  if ((isTournamentBooking || isKlippekortBooking) && mode !== "single") {
+    return NextResponse.json(
+      { error: "Turnerings- eller klippekortkode kan bare brukes på enkelttimer, ikke gjentakende bookinger." },
+      { status: 400 }
+    );
+  }
+  if (receiptEmail && !receiptEmail.includes("@")) {
+    return NextResponse.json({ error: "Ugyldig e-postadresse for kvittering." }, { status: 400 });
   }
 
   if (!isBookableDurationMinutes(body.duration)) {
@@ -122,6 +150,7 @@ export async function POST(request: NextRequest) {
   }
 
   let matchedTournamentId: string | null = null;
+  let matchedKlippekortId: string | null = null;
   if (isTournamentBooking) {
     if (opponentNameInput.length < 2 || opponentNameInput.length > 100) {
       return NextResponse.json({ error: "Motstanders navn må være mellom 2 og 100 tegn." }, { status: 400 });
@@ -136,6 +165,15 @@ export async function POST(request: NextRequest) {
       { error: "Ugyldig mobilnummer. Bruk et norsk mobilnummer, f.eks. 91234567." },
       { status: 400 }
     );
+  } else if (isKlippekortBooking) {
+    const matchedKlippekort = await findValidKlippekortByCode(klippekortCode);
+    if (!matchedKlippekort) {
+      return NextResponse.json(
+        { error: "Ugyldig eller utløpt klippekortkode, eller ingen klipp igjen på kortet." },
+        { status: 400 }
+      );
+    }
+    matchedKlippekortId = matchedKlippekort.id;
   }
 
   const dates = mode === "recurring" ? generateWeeklyDates(date, weeks) : [date];
@@ -209,6 +247,7 @@ export async function POST(request: NextRequest) {
       customerName: name,
       opponentName: opponentNameInput,
       tournamentId: matchedTournamentId,
+      receiptEmail: receiptEmail || null,
       range: {
         startTime: validOccurrences[0].startTime.toISOString(),
         endTime: validOccurrences[0].endTime.toISOString(),
@@ -239,6 +278,40 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Klippekort-innløsning: bindende med en gang, ingen betaling – se
+  // redeemKlippekortForBooking i lib/db/types.ts. I motsetning til en
+  // turneringsbooking beholdes navn+telefon som normalt (koden erstatter
+  // kun selve betalingen, ikke kontaktfeltene).
+  if (isKlippekortBooking) {
+    const repo = await getRepository();
+    const createResult = await repo.redeemKlippekortForBooking({
+      klippekortId: matchedKlippekortId!,
+      customerName: name,
+      customerPhone: phone,
+      receiptEmail: receiptEmail || null,
+      range: {
+        startTime: validOccurrences[0].startTime.toISOString(),
+        endTime: validOccurrences[0].endTime.toISOString(),
+      },
+    });
+
+    if ("noKlippLeft" in createResult) {
+      return NextResponse.json({ error: "Dette klippekortet har ingen klipp igjen." }, { status: 400 });
+    }
+
+    if (!createResult.ok) {
+      return NextResponse.json(
+        {
+          error: "Beklager, den tiden ble akkurat tatt av noen andre. Velg en annen tid.",
+          conflicts: createResult.conflicts,
+        },
+        { status: 409 }
+      );
+    }
+
+    return NextResponse.json({ reference: createResult.group.id, confirmed: true });
+  }
+
   const bookingId = randomUUID();
   const holdExpiresAt = new Date(Date.now() + HOLD_MINUTES * 60_000);
   const pricing = await getPricingSettings();
@@ -252,6 +325,7 @@ export async function POST(request: NextRequest) {
     customerPhone: phone,
     totalAmountOre,
     holdExpiresAt: holdExpiresAt.toISOString(),
+    receiptEmail: receiptEmail || null,
     slots: validOccurrences.map((o) => ({
       courtId: COURT_ID,
       startTime: o.startTime.toISOString(),

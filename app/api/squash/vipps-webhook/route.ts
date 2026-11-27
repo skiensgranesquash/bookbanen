@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getActivePaymentProvider, getVippsCredentials } from "@/lib/settings/vippsSettings";
 import { verifyVippsWebhookSignature } from "@/lib/webhookAuth";
-import { reconcileBooking } from "@/lib/reconcile";
+import { reconcileBooking, reconcileKlippekortPurchase } from "@/lib/reconcile";
 
 export const dynamic = "force-dynamic";
 
@@ -58,7 +58,12 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    await reconcileBooking(payload.reference);
+    const bookingResult = await reconcileBooking(payload.reference);
+    if (!bookingResult) {
+      // Ikke en booking – prøv et klippekort-kjøp (samme referanse-rom, se
+      // app/api/klippekort/purchase/route.ts).
+      await reconcileKlippekortPurchase(payload.reference);
+    }
   } catch (err) {
     console.error("[vipps-webhook] feil under avstemming:", err);
     return NextResponse.json({ error: "Intern feil." }, { status: 500 });

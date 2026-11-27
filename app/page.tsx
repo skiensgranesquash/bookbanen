@@ -88,6 +88,9 @@ export default async function SquashBookingPage() {
           </p>
         </div>
         <div className={styles.headerActions}>
+          <Link href="/klippekort" className={styles.secondaryButton}>
+            Kjøp klippekort
+          </Link>
           <Link href="/admin" className={styles.secondaryButton}>
             Adminpanel
           </Link>

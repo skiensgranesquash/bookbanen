@@ -49,6 +49,10 @@ export interface BookingGroup {
   opponentName: string | null;
   /** Hvilken turnering (se Tournament over) en turneringsbooking hører til – null for alle andre bookinger, og også null for en turneringsbooking hvis selve turneringen senere slettes (se "on delete set null" i migrasjonen). */
   tournamentId: string | null;
+  /** Hvilket klippekort (se Klippekort under) som ble brukt til å booke denne tiden i stedet for å betale – null for alle andre bookinger, og null hvis klippekortet senere forsvinner (kan ikke skje i praksis, men samme "on delete set null"-mønster som tournamentId). */
+  klippekortId: string | null;
+  /** Satt kun hvis kunden selv krysset av for "Send kvittering på e-post" i bookingskjemaet – null betyr at ingen kvittering skal sendes. IKKE det samme som klippekortets buyerEmail. */
+  receiptEmail: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -81,6 +85,10 @@ export interface NewBookingGroupInput {
   opponentName?: string | null;
   /** Kun for en turneringsbooking – hvilken turnering (se Tournament over). */
   tournamentId?: string | null;
+  /** Kun for en klippekort-innløsning (se redeemKlippekortForBooking under) – hvilket klippekort som ble brukt. */
+  klippekortId?: string | null;
+  /** Satt kun hvis kunden ba om kvittering på e-post – se BookingGroup.receiptEmail. */
+  receiptEmail?: string | null;
   /** Slots opprettes sammen med gruppen, atomisk (alt-eller-ingenting). */
   slots: Array<{ courtId: string; startTime: string; endTime: string }>;
 }
@@ -139,6 +147,67 @@ export interface Tournament {
   active: boolean;
   expiresAt: string | null;
   createdAt: string;
+}
+
+/** Én kjøpbar pakke (antall kamper + pris) i en klippekort-periode – admin kan legge til så mange hun vil, fritt antall+pris per pakke (ikke én fast pris per kamp). */
+export interface KlippekortPackage {
+  id: string;
+  quantity: number;
+  priceOre: number;
+}
+
+/**
+ * En "periode" admin har satt opp for klippekort (se
+ * app/admin/koder/klippekort/KlippekortManager.tsx) – f.eks. "Klippekort 2027
+ * (1. halvår)". Kunden kan kun kjøpe fra perioden(e) som er markert `active`.
+ * `startDate`/`endDate` er gyldighetsperioden for klippekort solgt fra denne
+ * perioden (ikke et kjøpsvindu) – se Klippekort.validFrom/validTo, som er et
+ * SNAPSHOT av disse datoene tatt ved kjøpstidspunktet, slik at en senere
+ * admin-endring av periodens datoer ikke endrer allerede utstedte kort.
+ */
+export interface KlippekortBatch {
+  id: string;
+  name: string;
+  active: boolean;
+  startDate: string;
+  endDate: string;
+  packages: KlippekortPackage[];
+  createdAt: string;
+}
+
+export type KlippekortStatus = "pending" | "confirmed" | "cancelled" | "expired";
+
+/**
+ * Et faktisk kjøpt klippekort. De fleste feltene er SNAPSHOT-er tatt fra
+ * KlippekortBatch/KlippekortPackage ved kjøpstidspunktet (batchName,
+ * quantity, priceOre, validFrom, validTo) – nettopp for at en senere
+ * admin-endring av perioden/pakkene ALDRI skal endre et allerede utstedt
+ * kort. `code` er alltid lagret i små bokstaver (se lib/codeWords.ts) –
+ * sammenligning ved innløsning skjer case-insensitivt på samme måte som
+ * turneringskoder.
+ */
+export interface Klippekort {
+  id: string;
+  status: KlippekortStatus;
+  /** Null hvis perioden senere slettes ("on delete set null") – kortet selv beholdes uansett. */
+  batchId: string | null;
+  batchName: string;
+  quantity: number;
+  remainingKlipp: number;
+  priceOre: number;
+  code: string;
+  buyerName: string;
+  buyerPhone: string;
+  buyerEmail: string;
+  personalMessage: string | null;
+  validFrom: string;
+  validTo: string;
+  paymentReference: string;
+  holdExpiresAt: string | null;
+  /** Satt når 30-dagers-påminnelsen (se app/api/squash/cron-expire/route.ts) er sendt, slik at den aldri sendes to ganger. */
+  reminderSentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ListGroupsFilter {
@@ -215,8 +284,30 @@ export interface BookingRepository {
     opponentName: string;
     /** Hvilken turnering koden hørte til (se findValidTournamentByCode i lib/settings/tournament.ts) – lagres på bookingen for at admin skal kunne se/filtrere kamper per turnering. */
     tournamentId: string | null;
+    /** Satt kun hvis kunden ba om kvittering på e-post. */
+    receiptEmail?: string | null;
     range: TimeRange;
   }): Promise<CreateResult>;
+
+  /**
+   * Oppretter en booking ved å løse inn ett klipp på et klippekort (se
+   * lib/settings/klippekort.ts sin findValidKlippekortByCode) – i likhet med
+   * createTournamentBooking er dette bindende med en gang og krever ingen
+   * betaling, MEN i motsetning til en turneringsbooking ber vi fortsatt om
+   * vanlig navn+telefon (ikke "motstander"), siden et klippekort bare
+   * erstatter selve betalingen. Trekker ett klipp fra klippekortets saldo
+   * ATOMISK sammen med selve bookingen – hvis bookingen feiler (tiden ble
+   * akkurat tatt), trekkes klippet IKKE. Returnerer et eget feilsvar (ikke
+   * CreateResult) hvis klippekortet ikke lenger har klipp igjen (kan skje
+   * hvis to faner prøver å bruke siste klipp samtidig).
+   */
+  redeemKlippekortForBooking(input: {
+    klippekortId: string;
+    customerName: string;
+    customerPhone: string;
+    receiptEmail?: string | null;
+    range: TimeRange;
+  }): Promise<CreateResult | { ok: false; noKlippLeft: true }>;
 
   /**
    * Admin endrer navn/telefon og/eller flytter klokkeslettet på en
@@ -303,6 +394,69 @@ export interface BookingRepository {
     patch: { name?: string; code?: string; active?: boolean; expiresAt?: string | null }
   ): Promise<Tournament>;
   deleteTournament(id: string): Promise<void>;
+
+  /**
+   * Klippekort-perioder (se KlippekortBatch over og
+   * app/admin/koder/klippekort/KlippekortManager.tsx) – admin kan lage, endre
+   * og slette flere perioder, hver med sine egne pakker (antall+pris).
+   * Allerede utstedte klippekort beholder sine egne snapshot-verdier selv om
+   * perioden som utstedte dem senere endres eller slettes.
+   */
+  listKlippekortBatches(): Promise<KlippekortBatch[]>;
+  createKlippekortBatch(input: {
+    name: string;
+    active: boolean;
+    startDate: string;
+    endDate: string;
+    packages: Array<{ quantity: number; priceOre: number }>;
+  }): Promise<KlippekortBatch>;
+  updateKlippekortBatch(
+    id: string,
+    patch: {
+      name?: string;
+      active?: boolean;
+      startDate?: string;
+      endDate?: string;
+      packages?: Array<{ quantity: number; priceOre: number }>;
+    }
+  ): Promise<KlippekortBatch>;
+  deleteKlippekortBatch(id: string): Promise<void>;
+
+  /** Oppretter et "pending" klippekort-kjøp (venter på Vipps-betaling) – se app/api/klippekort/purchase/route.ts. */
+  createKlippekortPurchase(input: {
+    id: string;
+    batchId: string;
+    batchName: string;
+    quantity: number;
+    priceOre: number;
+    code: string;
+    buyerName: string;
+    buyerPhone: string;
+    buyerEmail: string;
+    personalMessage: string | null;
+    validFrom: string;
+    validTo: string;
+    holdExpiresAt: string;
+  }): Promise<Klippekort>;
+
+  getKlippekortByReference(reference: string): Promise<Klippekort | null>;
+
+  /** Betinget statusoppdatering, samme mønster som updateGroupStatus. */
+  updateKlippekortStatus(
+    reference: string,
+    next: KlippekortStatus,
+    expectedCurrent: KlippekortStatus
+  ): Promise<Klippekort | null>;
+
+  /** Samme mønster som expireStaleHolds, bare for klippekort-kjøp. */
+  expireStaleKlippekortHolds(): Promise<void>;
+
+  /** Finner et BEKREFTET klippekort på koden (case-insensitivt) – selve gyldighets-/saldosjekken gjøres av kalleren (se lib/settings/klippekort.ts). */
+  getKlippekortByCode(code: string): Promise<Klippekort | null>;
+
+  /** Klippekort som bør få 30-dagers-påminnelsen nå – se app/api/squash/cron-expire/route.ts. */
+  listKlippekortDueForReminder(cutoffDateInclusive: string): Promise<Klippekort[]>;
+  markKlippekortReminderSent(id: string): Promise<void>;
 
   /**
    * Enkel nøkkel/verdi-lagring for innstillinger satt via adminpanelet (f.eks.

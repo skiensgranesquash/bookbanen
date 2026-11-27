@@ -14,6 +14,9 @@ import type {
   BookingSource,
   BookingStatus,
   CreateResult,
+  Klippekort,
+  KlippekortBatch,
+  KlippekortStatus,
   ListGroupsFilter,
   NewBookingGroupInput,
   TimeRange,
@@ -51,6 +54,10 @@ interface GroupRow {
   opponent_name: string | null;
   /** Hvilken turnering (se migrations/0007_add_tournaments_table.sql) – null for alle andre bookinger, og null hvis selve turneringen senere slettes ("on delete set null"). */
   tournament_id: string | null;
+  /** Hvilket klippekort (se migrations/0008_add_klippekort.sql) – null for alle andre bookinger, og null hvis klippekortet senere slettes ("on delete set null"). */
+  klippekort_id: string | null;
+  /** Satt kun hvis kunden ba om kvittering på e-post. */
+  receipt_email: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -77,6 +84,8 @@ function mapGroup(row: GroupRow): BookingGroup {
     note: row.note,
     opponentName: row.opponent_name ?? null,
     tournamentId: row.tournament_id ?? null,
+    klippekortId: row.klippekort_id ?? null,
+    receiptEmail: row.receipt_email ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -109,6 +118,81 @@ function mapTournament(row: TournamentRow): Tournament {
     active: row.active,
     expiresAt: row.expires_at,
     createdAt: row.created_at,
+  };
+}
+
+interface KlippekortPackageJson {
+  id: string;
+  quantity: number;
+  priceOre: number;
+}
+
+interface KlippekortBatchRow {
+  id: string;
+  name: string;
+  active: boolean;
+  start_date: string;
+  end_date: string;
+  /** Lagret som jsonb – se migrations/0008_add_klippekort.sql. */
+  packages: KlippekortPackageJson[];
+  created_at: string;
+}
+
+function mapKlippekortBatch(row: KlippekortBatchRow): KlippekortBatch {
+  return {
+    id: row.id,
+    name: row.name,
+    active: row.active,
+    startDate: row.start_date,
+    endDate: row.end_date,
+    packages: row.packages ?? [],
+    createdAt: row.created_at,
+  };
+}
+
+interface KlippekortRow {
+  id: string;
+  status: KlippekortStatus;
+  batch_id: string | null;
+  batch_name: string;
+  quantity: number;
+  remaining_klipp: number;
+  price_ore: number;
+  code: string;
+  buyer_name: string;
+  buyer_phone: string;
+  buyer_email: string;
+  personal_message: string | null;
+  valid_from: string;
+  valid_to: string;
+  payment_reference: string;
+  hold_expires_at: string | null;
+  reminder_sent_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapKlippekort(row: KlippekortRow): Klippekort {
+  return {
+    id: row.id,
+    status: row.status,
+    batchId: row.batch_id,
+    batchName: row.batch_name,
+    quantity: row.quantity,
+    remainingKlipp: row.remaining_klipp,
+    priceOre: row.price_ore,
+    code: row.code,
+    buyerName: row.buyer_name,
+    buyerPhone: row.buyer_phone,
+    buyerEmail: row.buyer_email,
+    personalMessage: row.personal_message,
+    validFrom: row.valid_from,
+    validTo: row.valid_to,
+    paymentReference: row.payment_reference,
+    holdExpiresAt: row.hold_expires_at,
+    reminderSentAt: row.reminder_sent_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -204,6 +288,8 @@ async function insertGroupWithSlots(
     note: input.note ?? null,
     opponent_name: input.opponentName ?? null,
     tournament_id: input.tournamentId ?? null,
+    klippekort_id: input.klippekortId ?? null,
+    receipt_email: input.receiptEmail ?? null,
   });
 
   if (groupError) {
@@ -381,7 +467,7 @@ export const supabaseRepository: BookingRepository = {
     );
   },
 
-  async createTournamentBooking({ customerName, opponentName, tournamentId, range }) {
+  async createTournamentBooking({ customerName, opponentName, tournamentId, receiptEmail, range }) {
     const { randomUUID } = await import("node:crypto");
     return insertGroupWithSlots(
       {
@@ -395,10 +481,72 @@ export const supabaseRepository: BookingRepository = {
         note: null,
         opponentName,
         tournamentId,
+        receiptEmail: receiptEmail ?? null,
         slots: [{ courtId: COURT_ID, startTime: range.startTime, endTime: range.endTime }],
       },
       "confirmed"
     );
+  },
+
+  async redeemKlippekortForBooking({ klippekortId, customerName, customerPhone, receiptEmail, range }) {
+    const supabase = getSupabaseAdmin();
+
+    const { data: existingRow, error: fetchError } = await supabase
+      .from("klippekort")
+      .select("*")
+      .eq("id", klippekortId)
+      .maybeSingle();
+    if (fetchError) throw new Error(`Kunne ikke slå opp klippekort: ${fetchError.message}`);
+    const existing = existingRow ? mapKlippekort(existingRow as KlippekortRow) : null;
+    if (!existing || existing.remainingKlipp < 1) {
+      return { ok: false, noKlippLeft: true } as const;
+    }
+
+    // Trekk klippet FØRST, betinget på at saldoen fortsatt er akkurat det vi
+    // nettopp leste ("compare-and-swap", samme prinsipp som
+    // updateGroupStatus bruker for status). Hvis to forespørsler leser samme
+    // saldo samtidig, er det kun ÉN av disse UPDATE-ene som faktisk treffer
+    // en rad – den andre får en tom liste tilbake og gir opp uten å opprette
+    // noen booking. Bookingen opprettes uansett ETTERPÅ, og klippet legges
+    // tilbake under hvis den skulle feile (tiden tatt i mellomtiden).
+    const { data: decrementedRows, error: decrementError } = await supabase
+      .from("klippekort")
+      .update({ remaining_klipp: existing.remainingKlipp - 1 })
+      .eq("id", klippekortId)
+      .eq("remaining_klipp", existing.remainingKlipp)
+      .select();
+    if (decrementError) throw new Error(`Kunne ikke trekke klipp: ${decrementError.message}`);
+    if (!decrementedRows || decrementedRows.length === 0) {
+      return { ok: false, noKlippLeft: true } as const;
+    }
+
+    const { randomUUID } = await import("node:crypto");
+    const result = await insertGroupWithSlots(
+      {
+        id: randomUUID(),
+        kind: "single",
+        source: "customer",
+        customerName,
+        customerPhone,
+        totalAmountOre: 0,
+        holdExpiresAt: null,
+        note: null,
+        klippekortId,
+        receiptEmail: receiptEmail ?? null,
+        slots: [{ courtId: COURT_ID, startTime: range.startTime, endTime: range.endTime }],
+      },
+      "confirmed"
+    );
+
+    if (!result.ok) {
+      // Tiden ble tatt av noen andre i mellomtiden (svært sjeldent, siden
+      // koden på forhånd har sjekket at tiden var ledig) – legg klippet
+      // tilbake slik at kunden ikke mister det for en booking som aldri ble
+      // noe av.
+      await supabase.from("klippekort").update({ remaining_klipp: existing.remainingKlipp }).eq("id", klippekortId);
+    }
+
+    return result;
   },
 
   async updateBookingDetails(id, patch) {
@@ -683,6 +831,157 @@ export const supabaseRepository: BookingRepository = {
     const supabase = getSupabaseAdmin();
     const { error } = await supabase.from("tournaments").delete().eq("id", id);
     if (error) throw new Error(`Kunne ikke slette turnering: ${error.message}`);
+  },
+
+  async listKlippekortBatches() {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from("klippekort_batches")
+      .select("*")
+      .order("created_at", { ascending: false });
+    if (error) throw new Error(`Kunne ikke liste klippekort-perioder: ${error.message}`);
+    return ((data as unknown as KlippekortBatchRow[] | null) ?? []).map(mapKlippekortBatch);
+  },
+
+  async createKlippekortBatch(input) {
+    const supabase = getSupabaseAdmin();
+    const { randomUUID } = await import("node:crypto");
+    const { data, error } = await supabase
+      .from("klippekort_batches")
+      .insert({
+        name: input.name,
+        active: input.active,
+        start_date: input.startDate,
+        end_date: input.endDate,
+        packages: input.packages.map((p) => ({ id: randomUUID(), quantity: p.quantity, priceOre: p.priceOre })),
+      })
+      .select()
+      .single();
+    if (error) throw new Error(`Kunne ikke opprette klippekort-periode: ${error.message}`);
+    return mapKlippekortBatch(data as unknown as KlippekortBatchRow);
+  },
+
+  async updateKlippekortBatch(id, patch) {
+    const supabase = getSupabaseAdmin();
+    const { randomUUID } = await import("node:crypto");
+    const { data, error } = await supabase
+      .from("klippekort_batches")
+      .update({
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.active !== undefined ? { active: patch.active } : {}),
+        ...(patch.startDate !== undefined ? { start_date: patch.startDate } : {}),
+        ...(patch.endDate !== undefined ? { end_date: patch.endDate } : {}),
+        ...(patch.packages !== undefined
+          ? { packages: patch.packages.map((p) => ({ id: randomUUID(), quantity: p.quantity, priceOre: p.priceOre })) }
+          : {}),
+      })
+      .eq("id", id)
+      .select()
+      .single();
+    if (error) throw new Error(`Kunne ikke oppdatere klippekort-periode: ${error.message}`);
+    return mapKlippekortBatch(data as unknown as KlippekortBatchRow);
+  },
+
+  async deleteKlippekortBatch(id) {
+    const supabase = getSupabaseAdmin();
+    const { error } = await supabase.from("klippekort_batches").delete().eq("id", id);
+    if (error) throw new Error(`Kunne ikke slette klippekort-periode: ${error.message}`);
+  },
+
+  async createKlippekortPurchase(input) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from("klippekort")
+      .insert({
+        id: input.id,
+        status: "pending",
+        batch_id: input.batchId,
+        batch_name: input.batchName,
+        quantity: input.quantity,
+        remaining_klipp: input.quantity,
+        price_ore: input.priceOre,
+        code: input.code,
+        buyer_name: input.buyerName,
+        buyer_phone: input.buyerPhone,
+        buyer_email: input.buyerEmail,
+        personal_message: input.personalMessage,
+        valid_from: input.validFrom,
+        valid_to: input.validTo,
+        payment_reference: input.id,
+        hold_expires_at: input.holdExpiresAt,
+      })
+      .select()
+      .single();
+    if (error) throw new Error(`Kunne ikke opprette klippekort-kjøp: ${error.message}`);
+    return mapKlippekort(data as KlippekortRow);
+  },
+
+  async getKlippekortByReference(reference) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase.from("klippekort").select("*").eq("id", reference).maybeSingle();
+    if (error) throw new Error(`Kunne ikke hente klippekort: ${error.message}`);
+    return data ? mapKlippekort(data as KlippekortRow) : null;
+  },
+
+  async updateKlippekortStatus(reference, next, expectedCurrent) {
+    const supabase = getSupabaseAdmin();
+    const { error } = await supabase
+      .from("klippekort")
+      .update({ status: next, hold_expires_at: null })
+      .eq("id", reference)
+      .eq("status", expectedCurrent);
+    if (error) throw new Error(`Kunne ikke oppdatere klippekort-status: ${error.message}`);
+    const { data } = await supabase.from("klippekort").select("*").eq("id", reference).maybeSingle();
+    return data ? mapKlippekort(data as KlippekortRow) : null;
+  },
+
+  async expireStaleKlippekortHolds() {
+    const supabase = getSupabaseAdmin();
+    const { error } = await supabase
+      .from("klippekort")
+      .update({ status: "expired", hold_expires_at: null })
+      .eq("status", "pending")
+      .lt("hold_expires_at", new Date().toISOString());
+    if (error) throw new Error(`Klarte ikke å rydde opp utløpte klippekort-holds: ${error.message}`);
+  },
+
+  async getKlippekortByCode(code) {
+    const supabase = getSupabaseAdmin();
+    // Rømmer % og _ (SQL LIKE-jokertegn) slik at en kode som tilfeldigvis
+    // inneholder dem (bør aldri skje med ordkombinasjonskoder fra
+    // lib/codeWords.ts, men koden kommer uansett fra en offentlig, ubeskyttet
+    // rute) ikke oppfører seg som et jokertegn i ilike-sammenligningen under.
+    const escaped = code.trim().replace(/[%_]/g, (m) => `\\${m}`);
+    const { data, error } = await supabase
+      .from("klippekort")
+      .select("*")
+      .eq("status", "confirmed")
+      .ilike("code", escaped)
+      .maybeSingle();
+    if (error) throw new Error(`Kunne ikke slå opp klippekort-kode: ${error.message}`);
+    return data ? mapKlippekort(data as KlippekortRow) : null;
+  },
+
+  async listKlippekortDueForReminder(cutoffDateInclusive) {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from("klippekort")
+      .select("*")
+      .eq("status", "confirmed")
+      .gt("remaining_klipp", 0)
+      .is("reminder_sent_at", null)
+      .lte("valid_to", cutoffDateInclusive);
+    if (error) throw new Error(`Kunne ikke liste klippekort som trenger påminnelse: ${error.message}`);
+    return ((data as KlippekortRow[] | null) ?? []).map(mapKlippekort);
+  },
+
+  async markKlippekortReminderSent(id) {
+    const supabase = getSupabaseAdmin();
+    const { error } = await supabase
+      .from("klippekort")
+      .update({ reminder_sent_at: new Date().toISOString() })
+      .eq("id", id);
+    if (error) throw new Error(`Kunne ikke markere påminnelse som sendt: ${error.message}`);
   },
 
   async getSetting(key) {
