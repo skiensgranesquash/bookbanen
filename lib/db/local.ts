@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type {
+  AdminActivityAction,
+  AdminActivityLogEntry,
   AdminUser,
   BookingGroup,
   BookingGroupWithSlots,
@@ -14,6 +16,7 @@ import type {
   KlippekortBatch,
   KlippekortStatus,
   ListGroupsFilter,
+  ListKlippekortFilter,
   NewBookingGroupInput,
   TimeRange,
   Tournament,
@@ -41,6 +44,7 @@ interface DbShape {
   tournaments: Tournament[];
   klippekortBatches: KlippekortBatch[];
   klippekorts: Klippekort[];
+  adminActivityLog: AdminActivityLogEntry[];
   settings: Record<string, string>;
 }
 
@@ -54,6 +58,7 @@ function emptyDb(): DbShape {
     tournaments: [],
     klippekortBatches: [],
     klippekorts: [],
+    adminActivityLog: [],
     settings: {},
   };
 }
@@ -86,6 +91,7 @@ async function loadDb(): Promise<DbShape> {
       tournaments: parsed.tournaments ?? [],
       klippekortBatches: parsed.klippekortBatches ?? [],
       klippekorts: parsed.klippekorts ?? [],
+      adminActivityLog: parsed.adminActivityLog ?? [],
       settings: parsed.settings ?? {},
     };
   } catch (err) {
@@ -749,6 +755,58 @@ export const localRepository: BookingRepository = {
         await saveDb(db);
       }
     });
+  },
+
+  async listAllKlippekort(filter) {
+    const db = await loadDb();
+    let results = [...db.klippekorts];
+    if (filter?.status) {
+      results = results.filter((k) => k.status === filter.status);
+    }
+    if (filter?.search?.trim()) {
+      const needle = filter.search.trim().toLowerCase();
+      results = results.filter(
+        (k) =>
+          k.buyerName.toLowerCase().includes(needle) ||
+          k.buyerPhone.toLowerCase().includes(needle) ||
+          k.buyerEmail.toLowerCase().includes(needle) ||
+          k.code.toLowerCase().includes(needle)
+      );
+    }
+    return results.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  async listBookingsByKlippekortId(klippekortId) {
+    const db = await loadDb();
+    return db.bookingGroups
+      .filter((g) => g.klippekortId === klippekortId)
+      .map((g) => toGroupWithSlots(g, db.bookingSlots))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  async logAdminActivity(entry) {
+    return withLock(async () => {
+      const db = await loadDb();
+      const logEntry: AdminActivityLogEntry = {
+        id: randomUUID(),
+        adminId: entry.adminId,
+        adminName: entry.adminName,
+        action: entry.action,
+        description: entry.description,
+        targetId: entry.targetId ?? null,
+        createdAt: new Date().toISOString(),
+      };
+      db.adminActivityLog.push(logEntry);
+      await saveDb(db);
+    });
+  },
+
+  async listAdminActivity(adminId, limit) {
+    const db = await loadDb();
+    const sorted = db.adminActivityLog
+      .filter((e) => e.adminId === adminId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return typeof limit === "number" ? sorted.slice(0, limit) : sorted;
   },
 
   async getSetting(key) {

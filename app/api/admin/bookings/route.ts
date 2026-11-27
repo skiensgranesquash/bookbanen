@@ -1,8 +1,9 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { getRepository } from "@/lib/db";
 import { expireStaleHolds } from "@/lib/holds";
 import { MAX_RECURRING_WEEKS } from "@/lib/config";
 import { todayInClubTimeZone } from "@/lib/slots";
+import { isValidDateString } from "@/lib/settings/openingHours";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +35,7 @@ function shiftDateString(dateStr: string, days: number): string {
  * BookingsInsights.tsx), så omsorteringen skjer her, kun for dette
  * endepunktet – se app/admin/AdminDashboard.tsx sin "Siste bookinger".
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     await expireStaleHolds();
   } catch (err) {
@@ -43,10 +44,31 @@ export async function GET() {
 
   const repo = await getRepository();
   const today = todayInClubTimeZone();
-  const groups = await repo.listGroups({
-    fromDate: shiftDateString(today, -HISTORY_DAYS_BACK),
-    toDate: shiftDateString(today, MAX_RECURRING_WEEKS * 7 + FUTURE_MARGIN_DAYS),
-  });
+
+  // "history=1" betyr at kalleren selv styrer tidsrommet (se den nye
+  // dato-velgeren over "Mest aktive bookere"/"Siste bookinger" i
+  // app/admin/AdminDashboard.tsx) – utelatt fromDate/toDate der betyr da et
+  // HELT åpent tidsrom (bokstavelig talt all historikk, se listGroups i
+  // lib/db/supabase.ts/local.ts: tom filter = ingen grense), IKKE
+  // standardvinduet under. Uten "history=1" (kalenderen/agendaen i
+  // BookingsInsights.tsx, som alltid kaller uten noen parametre) er
+  // oppførselen UENDRET fra før – det opprinnelige faste vinduet rundt
+  // dagens dato.
+  const isHistoryQuery = request.nextUrl.searchParams.get("history") === "1";
+  const fromDateParam = request.nextUrl.searchParams.get("fromDate");
+  const toDateParam = request.nextUrl.searchParams.get("toDate");
+
+  const filter = isHistoryQuery
+    ? {
+        fromDate: fromDateParam && isValidDateString(fromDateParam) ? fromDateParam : undefined,
+        toDate: toDateParam && isValidDateString(toDateParam) ? toDateParam : undefined,
+      }
+    : {
+        fromDate: shiftDateString(today, -HISTORY_DAYS_BACK),
+        toDate: shiftDateString(today, MAX_RECURRING_WEEKS * 7 + FUTURE_MARGIN_DAYS),
+      };
+
+  const groups = await repo.listGroups(filter);
   const sorted = [...groups].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   return NextResponse.json({

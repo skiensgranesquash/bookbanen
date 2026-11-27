@@ -217,6 +217,45 @@ export interface ListGroupsFilter {
   toDate?: string;
 }
 
+/** Brukt av admin sin oversikt over solgte klippekort (se listAllKlippekort under). */
+export interface ListKlippekortFilter {
+  /** Fritekst – matcher kjøpers navn, telefon, e-post ELLER kortets kode (case-insensitivt, delvis match). Tomt/utelatt betyr ingen filtrering på dette. */
+  search?: string;
+  /** Utelatt betyr alle statuser. */
+  status?: KlippekortStatus;
+}
+
+export type AdminActivityAction =
+  | "login"
+  | "manual_booking_created"
+  | "booking_cancelled"
+  | "booking_updated"
+  | "booking_reactivated"
+  | "block_created"
+  | "admin_user_created"
+  | "admin_user_updated"
+  | "admin_user_deleted";
+
+/**
+ * Én logget administratorhandling (se app/admin/account/[id]/AdminActivityView.tsx,
+ * der admin kan klikke seg inn på en enkelt administrator og se historikken
+ * hennes). `adminName` er et SNAPSHOT tatt på logg-tidspunktet (samme mønster
+ * som klippekort sine snapshot-felter) – slik at loggen fortsatt viser riktig
+ * navn selv om administratoren senere bytter navn eller slettes helt.
+ * `targetId` peker på det handlingen gjaldt (booking-iden, admin-bruker-iden
+ * osv.) – ikke en fremmednøkkel (målet kan være slettet senere), kun til
+ * visning/sporing.
+ */
+export interface AdminActivityLogEntry {
+  id: string;
+  adminId: string;
+  adminName: string;
+  action: AdminActivityAction;
+  description: string;
+  targetId: string | null;
+  createdAt: string;
+}
+
 export interface BookingRepository {
   /** Sjekker om NOEN av de gitte tidsrommene overlapper en aktiv (pending/confirmed) slot. */
   findConflicts(courtId: string, ranges: TimeRange[]): Promise<TimeRange[]>;
@@ -457,6 +496,40 @@ export interface BookingRepository {
   /** Klippekort som bør få 30-dagers-påminnelsen nå – se app/api/squash/cron-expire/route.ts. */
   listKlippekortDueForReminder(cutoffDateInclusive: string): Promise<Klippekort[]>;
   markKlippekortReminderSent(id: string): Promise<void>;
+
+  /**
+   * Admin sin oversikt over ALLE solgte klippekort (se
+   * app/admin/koder/solgte-klippekort/SoldKlippekortManager.tsx – IKKE
+   * KlippekortManager.tsx, som bare administrerer PERIODENE/pakkene),
+   * uavhengig av hvilken periode kortet kommer fra, med valgfritt
+   * fritekstsøk/statusfilter. Nyeste først.
+   */
+  listAllKlippekort(filter?: ListKlippekortFilter): Promise<Klippekort[]>;
+
+  /**
+   * Alle bookinger som er løst inn med nettopp DETTE klippekortet (se
+   * redeemKlippekortForBooking) – brukt til "brukshistorikk" i
+   * klippekort-oversikten, slik at admin kan se nøyaktig hvilke økter som er
+   * trukket fra saldoen. Nyeste først.
+   */
+  listBookingsByKlippekortId(klippekortId: string): Promise<BookingGroupWithSlots[]>;
+
+  /**
+   * Logger en administrators handling (se AdminActivityLogEntry over) – se
+   * lib/auth/activityLog.ts for den vanlige inngangen til denne (finner
+   * admin-id/navn fra sesjonscookien selv, og svelger feil slik at selve
+   * handlingen aldri rulles tilbake bare fordi logg-skrivingen feiler).
+   */
+  logAdminActivity(entry: {
+    adminId: string;
+    adminName: string;
+    action: AdminActivityAction;
+    description: string;
+    targetId?: string | null;
+  }): Promise<void>;
+
+  /** Nyeste først. Brukt av "Se aktivitet" for én administrator. */
+  listAdminActivity(adminId: string, limit?: number): Promise<AdminActivityLogEntry[]>;
 
   /**
    * Enkel nøkkel/verdi-lagring for innstillinger satt via adminpanelet (f.eks.

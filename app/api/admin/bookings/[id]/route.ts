@@ -5,6 +5,7 @@ import { isValidBookingDateString, isWithinOpeningHours, occurrenceRange } from 
 import { normalizeNorwegianMobile } from "@/lib/phone";
 import { SLOT_LENGTH_MINUTES } from "@/lib/config";
 import { effectiveHoursForDate, getHoursContext } from "@/lib/settings/openingHours";
+import { logAdminActivity } from "@/lib/auth/activityLog";
 
 export const dynamic = "force-dynamic";
 
@@ -144,6 +145,15 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     );
   }
 
+  await logAdminActivity(
+    request,
+    body.reactivate ? "booking_reactivated" : "booking_updated",
+    body.reactivate
+      ? `Gjenåpnet avlyst booking for ${existing.customerName}`
+      : `Endret booking for ${existing.customerName}${patch.range ? ` – nytt tidspunkt ${body.date} ${body.time}` : ""}`,
+    { targetId: id }
+  );
+
   return NextResponse.json({ ok: true });
 }
 
@@ -154,7 +164,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
  * betalt), forsøker vi å refundere via betalingsleverandøren – i mock-modus
  * er dette bare en logglinje, i ekte Vipps-modus en faktisk refusjon.
  */
-export async function DELETE(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
 
   const repo = await getRepository();
@@ -182,6 +192,10 @@ export async function DELETE(_request: NextRequest, { params }: { params: Promis
       );
     }
   }
+
+  await logAdminActivity(request, "booking_cancelled", `Avlyste booking for ${previous.customerName}`, {
+    targetId: id,
+  });
 
   return NextResponse.json({ ok: true });
 }

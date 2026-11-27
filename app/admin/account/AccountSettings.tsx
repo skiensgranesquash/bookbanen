@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import styles from "../admin.module.css";
 import { formatOslo } from "@/lib/formatting";
@@ -283,21 +284,26 @@ export default function AccountSettings() {
                       <div className={styles.bookingMeta}>
                         {ROLE_LABEL[u.role]} &middot; lagt til {formatOslo(u.createdAt, "d. MMM yyyy")}
                       </div>
-                      {u.id !== ownId && (
-                        <div style={{ display: "flex", gap: 8 }}>
-                          <button type="button" className={styles.secondaryButton} onClick={() => startEdit(u)}>
-                            Rediger
-                          </button>
-                          <button
-                            type="button"
-                            className={styles.dangerButton}
-                            disabled={deletingId === u.id}
-                            onClick={() => handleDeleteUser(u)}
-                          >
-                            {deletingId === u.id ? "Sletter …" : "Slett"}
-                          </button>
-                        </div>
-                      )}
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <Link href={`/admin/account/${u.id}`} className={styles.secondaryButton}>
+                          Se aktivitet
+                        </Link>
+                        {u.id !== ownId && (
+                          <>
+                            <button type="button" className={styles.secondaryButton} onClick={() => startEdit(u)}>
+                              Rediger
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.dangerButton}
+                              disabled={deletingId === u.id}
+                              onClick={() => handleDeleteUser(u)}
+                            >
+                              {deletingId === u.id ? "Sletter …" : "Slett"}
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </>
                   )}
                 </div>

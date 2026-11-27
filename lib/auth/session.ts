@@ -31,6 +31,30 @@ export interface SessionPayload {
 export const SESSION_COOKIE_NAME = "admin_session";
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 dager ("husk meg" - var 7 dager tidligere)
 
+/**
+ * Hvor ofte cookien fornyes mens admin fortsatt er aktiv (se
+ * shouldRefreshSession/refreshSessionCookieValue under, brukt fra
+ * middleware.ts) - IKKE det samme som selve 30-dagers-vinduet. Uten denne
+ * ville middleware.ts signert (og sendt et nytt Set-Cookie-svar) på
+ * bokstavelig talt HVER eneste innloggede forespørsel, selv om admin bruker
+ * panelet flere ganger samme dag. Så lenge admin er innom minst én gang i
+ * løpet av disse 24 timene, glir 30-dagers-vinduet videre - er hen borte
+ * lenger enn 30 dager sammenhengende, utløper økten naturlig og hen må
+ * logge inn på nytt, akkurat som beskrevet ("husket i minimum 30 dager etter
+ * SISTE innlogging/aktivitet", ikke 30 dager etter at passordet opprinnelig
+ * ble skrevet inn).
+ */
+export const SESSION_REFRESH_THRESHOLD_SECONDS = 60 * 60 * 24; // 1 dag
+
+/** Delte cookie-innstillinger - brukt BÅDE ved innlogging (app/api/admin/login/route.ts) og ved fornyelse (middleware.ts), slik at de aldri kan komme ut av synk med hverandre. */
+export const SESSION_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax" as const,
+  path: "/",
+  maxAge: SESSION_MAX_AGE_SECONDS,
+};
+
 function getSecretKey(): Promise<CryptoKey> {
   const secret = process.env.SESSION_SECRET;
   if (!secret) throw new Error("SESSION_SECRET mangler (sett en lang, tilfeldig streng i .env).");
@@ -141,11 +165,31 @@ export async function verifySessionCookieValue(
     }
     // Eldre sesjonscookies (satt før `role`-feltet fantes) mangler feltet –
     // de regnes som fulle administratorer, akkurat som kontoen alltid har
-    // vært. Cookien fornyes uansett med riktig rolle neste gang brukeren
-    // logger inn på nytt (senest om 7 dager, se SESSION_MAX_AGE_SECONDS).
+    // vært. Cookien fornyes uansett med riktig rolle ved neste glidende
+    // fornyelse (se shouldRefreshSession/refreshSessionCookieValue under),
+    // senest ved neste ordentlige innlogging.
     if (!payload.role) payload.role = "full";
     return payload;
   } catch {
     return null;
   }
+}
+
+/**
+ * Sant hvis denne (allerede verifiserte, gyldige) økten er gammel nok til å
+ * fortjene en fornyet cookie - dvs. at det er minst
+ * SESSION_REFRESH_THRESHOLD_SECONDS siden den sist ble (gjen)utstedt. Kalt
+ * fra middleware.ts på HVER innlogget forespørsel; selve fornyelsen skjer
+ * kun når dette er sant (se begrunnelsen på SESSION_REFRESH_THRESHOLD_SECONDS
+ * over).
+ */
+export function shouldRefreshSession(session: SessionPayload): boolean {
+  const now = Math.floor(Date.now() / 1000);
+  const remaining = session.exp - now;
+  return remaining < SESSION_MAX_AGE_SECONDS - SESSION_REFRESH_THRESHOLD_SECONDS;
+}
+
+/** Gjenutsteder en signert cookie for SAMME bruker, med et friskt 30-dagers-vindu fra akkurat nå - selve "glidningen" i det glidende vinduet. */
+export async function refreshSessionCookieValue(session: SessionPayload): Promise<string> {
+  return createSessionCookieValue({ id: session.sub, email: session.email, name: session.name, role: session.role });
 }

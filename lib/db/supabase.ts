@@ -4,6 +4,8 @@ import { fromZonedTime } from "date-fns-tz";
 import { COURT_ID, TIME_ZONE } from "@/lib/config";
 import { getSupabaseAdmin } from "./supabaseClient";
 import type {
+  AdminActivityAction,
+  AdminActivityLogEntry,
   AdminRole,
   AdminUser,
   BookingGroup,
@@ -18,6 +20,7 @@ import type {
   KlippekortBatch,
   KlippekortStatus,
   ListGroupsFilter,
+  ListKlippekortFilter,
   NewBookingGroupInput,
   TimeRange,
   Tournament,
@@ -193,6 +196,28 @@ function mapKlippekort(row: KlippekortRow): Klippekort {
     reminderSentAt: row.reminder_sent_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+interface AdminActivityLogRow {
+  id: string;
+  admin_id: string;
+  admin_name: string;
+  action: AdminActivityAction;
+  description: string;
+  target_id: string | null;
+  created_at: string;
+}
+
+function mapAdminActivityLogEntry(row: AdminActivityLogRow): AdminActivityLogEntry {
+  return {
+    id: row.id,
+    adminId: row.admin_id,
+    adminName: row.admin_name,
+    action: row.action,
+    description: row.description,
+    targetId: row.target_id,
+    createdAt: row.created_at,
   };
 }
 
@@ -982,6 +1007,79 @@ export const supabaseRepository: BookingRepository = {
       .update({ reminder_sent_at: new Date().toISOString() })
       .eq("id", id);
     if (error) throw new Error(`Kunne ikke markere påminnelse som sendt: ${error.message}`);
+  },
+
+  async listAllKlippekort(filter) {
+    const supabase = getSupabaseAdmin();
+    let query = supabase.from("klippekort").select("*").order("created_at", { ascending: false });
+    if (filter?.status) {
+      query = query.eq("status", filter.status);
+    }
+    const { data, error } = await query;
+    if (error) throw new Error(`Kunne ikke liste klippekort: ${error.message}`);
+    // Fritekstsøket filtreres i JS (ikke SQL ilike) - datasettet for én bane
+    // er lite nok til at det ikke er noe reelt ytelsestap, og det slipper
+    // unna enhver fallgruve med å escape SQL LIKE-jokertegn i søketeksten.
+    let results = ((data as KlippekortRow[] | null) ?? []).map(mapKlippekort);
+    if (filter?.search?.trim()) {
+      const needle = filter.search.trim().toLowerCase();
+      results = results.filter(
+        (k) =>
+          k.buyerName.toLowerCase().includes(needle) ||
+          k.buyerPhone.toLowerCase().includes(needle) ||
+          k.buyerEmail.toLowerCase().includes(needle) ||
+          k.code.toLowerCase().includes(needle)
+      );
+    }
+    return results;
+  },
+
+  async listBookingsByKlippekortId(klippekortId) {
+    const supabase = getSupabaseAdmin();
+    const { data: groupRows, error: groupError } = await supabase
+      .from("booking_groups")
+      .select("*")
+      .eq("klippekort_id", klippekortId)
+      .order("created_at", { ascending: false });
+    if (groupError) throw new Error(`Kunne ikke hente bookinger for klippekort: ${groupError.message}`);
+
+    const groups = (groupRows as GroupRow[] | null) ?? [];
+    if (groups.length === 0) return [];
+
+    const groupIds = groups.map((g) => g.id);
+    const { data: slotRows, error: slotError } = await supabase
+      .from("booking_slots")
+      .select("*")
+      .in("group_id", groupIds);
+    if (slotError) throw new Error(`Kunne ikke hente tidsluker for klippekort: ${slotError.message}`);
+
+    const slots = ((slotRows as SlotRow[] | null) ?? []).map(mapSlot);
+    return groups.map(mapGroup).map((group) => ({ ...group, slots: slots.filter((s) => s.groupId === group.id) }));
+  },
+
+  async logAdminActivity(entry) {
+    const supabase = getSupabaseAdmin();
+    const { error } = await supabase.from("admin_activity_log").insert({
+      admin_id: entry.adminId,
+      admin_name: entry.adminName,
+      action: entry.action,
+      description: entry.description,
+      target_id: entry.targetId ?? null,
+    });
+    if (error) throw new Error(`Kunne ikke logge administratoraktivitet: ${error.message}`);
+  },
+
+  async listAdminActivity(adminId, limit) {
+    const supabase = getSupabaseAdmin();
+    let query = supabase
+      .from("admin_activity_log")
+      .select("*")
+      .eq("admin_id", adminId)
+      .order("created_at", { ascending: false });
+    if (typeof limit === "number") query = query.limit(limit);
+    const { data, error } = await query;
+    if (error) throw new Error(`Kunne ikke hente administratoraktivitet: ${error.message}`);
+    return ((data as AdminActivityLogRow[] | null) ?? []).map(mapAdminActivityLogEntry);
   },
 
   async getSetting(key) {

@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE_NAME, verifySessionCookieValue } from "@/lib/auth/session";
+import {
+  SESSION_COOKIE_NAME,
+  SESSION_COOKIE_OPTIONS,
+  refreshSessionCookieValue,
+  shouldRefreshSession,
+  verifySessionCookieValue,
+} from "@/lib/auth/session";
 
 /**
  * Beskytter /admin/** (siden) og /api/admin/** (API-et) – begge deler krever
@@ -98,7 +104,18 @@ export async function middleware(request: NextRequest) {
       }
       return NextResponse.redirect(new URL("/admin", request.url));
     }
-    return noStore(NextResponse.next());
+
+    const response = noStore(NextResponse.next());
+    // Glidende 30-dagers-vindu: så lenge admin er innom minst én gang i
+    // løpet av SESSION_REFRESH_THRESHOLD_SECONDS (se session.ts), fornyes
+    // cookien her med et friskt 30-dagers-vindu fra NÅ - i stedet for at
+    // økten alltid utløper nøyaktig 30 dager etter den opprinnelige
+    // innloggingen, uansett hvor aktivt panelet brukes i mellomtiden.
+    if (shouldRefreshSession(session)) {
+      const refreshed = await refreshSessionCookieValue(session);
+      response.cookies.set(SESSION_COOKIE_NAME, refreshed, SESSION_COOKIE_OPTIONS);
+    }
+    return response;
   }
 
   if (isAdminApi) {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getRepository } from "@/lib/db";
 import { hashPassword } from "@/lib/auth/password";
 import { SESSION_COOKIE_NAME, verifySessionCookieValue } from "@/lib/auth/session";
+import { logAdminActivity } from "@/lib/auth/activityLog";
 import type { AdminRole } from "@/lib/db/types";
 
 export const dynamic = "force-dynamic";
@@ -118,16 +119,36 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     await repo.updateAdminUser(id, patch);
   }
 
+  let passwordChanged = false;
   if (body.password !== undefined && body.password !== "") {
     if (body.password.length < 8) {
       return NextResponse.json({ error: "Det nye passordet bør være minst 8 tegn." }, { status: 400 });
     }
     const { hash, salt } = await hashPassword(body.password);
     await repo.updateAdminPassword(id, hash, salt);
+    passwordChanged = true;
   }
 
   const updatedUsers = await repo.listAdminUsers();
   const updated = updatedUsers.find((u) => u.id === id);
+
+  if (Object.keys(patch).length > 0 || passwordChanged) {
+    const changes = [
+      ...(patch.name !== undefined ? [`navn -> ${patch.name}`] : []),
+      ...(patch.email !== undefined ? [`e-post -> ${patch.email}`] : []),
+      ...(patch.role !== undefined
+        ? [`rolle -> ${patch.role === "full" ? "full administrator" : "kun bookinger"}`]
+        : []),
+      ...(passwordChanged ? ["nytt passord satt"] : []),
+    ];
+    await logAdminActivity(
+      request,
+      "admin_user_updated",
+      `Endret administrator ${target.email}${changes.length > 0 ? ` (${changes.join(", ")})` : ""}`,
+      { targetId: id, knownSession: session }
+    );
+  }
+
   return NextResponse.json({
     ok: true,
     user: updated
@@ -167,5 +188,11 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
   }
 
   await repo.deleteAdminUser(id);
+
+  await logAdminActivity(request, "admin_user_deleted", `Slettet administrator ${target.name} (${target.email})`, {
+    targetId: id,
+    knownSession: session,
+  });
+
   return NextResponse.json({ ok: true });
 }

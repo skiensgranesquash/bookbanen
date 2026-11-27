@@ -119,6 +119,42 @@ export default function AdminDashboard() {
   // rekken" trykkes.
   const [hoursContext, setHoursContext] = useState<HoursContext | null>(null);
 
+  // "Mest aktive bookere"/"Siste bookinger" henter nå UAVHENGIG av
+  // kalenderen over (som fortsatt bruker `bookings`/`loadBookings` uendret,
+  // bundet til det opprinnelige faste vinduet rundt dagens dato) – egen
+  // state, egen henting, med en egen dato-velger som STANDARD viser
+  // absolutt all historikk (tomme datoer = "history=1" uten fromDate/toDate,
+  // se app/api/admin/bookings/route.ts).
+  const [historyBookings, setHistoryBookings] = useState<BookingRow[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyFromDate, setHistoryFromDate] = useState("");
+  const [historyToDate, setHistoryToDate] = useState("");
+
+  const loadHistoryBookings = useCallback(async (fromDate: string, toDate: string) => {
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const params = new URLSearchParams({ history: "1" });
+      if (fromDate) params.set("fromDate", fromDate);
+      if (toDate) params.set("toDate", toDate);
+      const res = await fetch(`/api/admin/bookings?${params.toString()}`, { cache: "no-store" });
+      if (!res.ok) throw new Error("Kunne ikke hente historikk.");
+      const data = (await res.json()) as { bookings: BookingRow[] };
+      setHistoryBookings(data.bookings);
+    } catch {
+      setHistoryError("Kunne ikke hente historikk akkurat nå.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  // Henter på nytt hver gang datoene endres – OGSÅ ved første rendering
+  // (begge starter som "", som betyr "alle datoer", se loadHistoryBookings).
+  useEffect(() => {
+    loadHistoryBookings(historyFromDate, historyToDate);
+  }, [historyFromDate, historyToDate, loadHistoryBookings]);
+
   const loadBookings = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -189,7 +225,7 @@ export default function AdminDashboard() {
       } else if (data.warning) {
         window.alert(data.warning);
       }
-      await loadBookings();
+      await Promise.all([loadBookings(), loadHistoryBookings(historyFromDate, historyToDate)]);
     } finally {
       setCancellingId(null);
     }
@@ -200,7 +236,7 @@ export default function AdminDashboard() {
   // som har sin egen dedikerte visning i kalenderen over. API-et
   // (app/api/admin/bookings/route.ts) sorterer allerede etter når bookingen
   // ble OPPRETTET (nyest øverst), så det holder å filtrere bort "block" her.
-  const visibleBookings = bookings.filter((b) => b.kind !== "block");
+  const visibleBookings = historyBookings.filter((b) => b.kind !== "block");
 
   return (
     <>
@@ -221,15 +257,59 @@ export default function AdminDashboard() {
             />
           )}
 
+          <div className={styles.filterRow} style={{ flexWrap: "wrap", marginBottom: 4 }}>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <label htmlFor="history-from-date" style={{ fontSize: "0.85rem", color: "var(--muted)" }}>
+                Historikk fra
+              </label>
+              <input
+                id="history-from-date"
+                type="date"
+                value={historyFromDate}
+                onChange={(e) => setHistoryFromDate(e.target.value)}
+                style={{ width: "auto" }}
+              />
+              <label htmlFor="history-to-date" style={{ fontSize: "0.85rem", color: "var(--muted)" }}>
+                til
+              </label>
+              <input
+                id="history-to-date"
+                type="date"
+                value={historyToDate}
+                onChange={(e) => setHistoryToDate(e.target.value)}
+                style={{ width: "auto" }}
+              />
+              {(historyFromDate || historyToDate) && (
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => {
+                    setHistoryFromDate("");
+                    setHistoryToDate("");
+                  }}
+                >
+                  Alle datoer
+                </button>
+              )}
+            </div>
+            <p className={styles.bookingMeta} style={{ margin: 0 }}>
+              Styrer «Mest aktive bookere» og «Siste bookinger» under – uten noen datoer valgt vises all historikk.
+            </p>
+          </div>
+
           <div className={styles.threeColRow}>
             <div className={styles.card}>
-              <Leaderboard bookings={bookings} />
+              <Leaderboard bookings={historyBookings} />
             </div>
 
             <div className={styles.card}>
               <div className={styles.filterRow}>
                 <h2 style={{ margin: 0, fontSize: "1.1rem" }}>Siste bookinger</h2>
-                <button type="button" className={styles.secondaryButton} onClick={loadBookings}>
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => loadHistoryBookings(historyFromDate, historyToDate)}
+                >
                   Oppdater
                 </button>
               </div>
@@ -237,10 +317,10 @@ export default function AdminDashboard() {
                 Alle bookingforsøk, nyeste øverst – også avlyste, utløpte og de admin har registrert manuelt.
               </p>
 
-              {loading && <p>Laster …</p>}
-              {error && <p className={styles.error}>{error}</p>}
+              {historyLoading && <p>Laster …</p>}
+              {historyError && <p className={styles.error}>{historyError}</p>}
 
-              {!loading && visibleBookings.length === 0 && <p>Ingen bookinger å vise.</p>}
+              {!historyLoading && visibleBookings.length === 0 && <p>Ingen bookinger å vise.</p>}
 
               <div className={styles.bookingList}>
                 {visibleBookings.map((booking) => {

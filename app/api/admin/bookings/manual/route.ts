@@ -16,6 +16,7 @@ import { getPaymentProviderImpl } from "@/lib/payments";
 import { effectiveHoursForDate, getHoursContext } from "@/lib/settings/openingHours";
 import { getAdminPaymentRequestHoldMinutes } from "@/lib/settings/adminPaymentHold";
 import { getPricingSettings, priceForDuration } from "@/lib/settings/pricing";
+import { logAdminActivity } from "@/lib/auth/activityLog";
 
 export const dynamic = "force-dynamic";
 
@@ -170,6 +171,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    await logAdminActivity(
+      request,
+      "manual_booking_created",
+      weeks > 1
+        ? `Booket squash ${time} hver uke i ${validOccurrences.length} uker fra ${date} for ${name}`
+        : `Booket squash ${time}, ${date} for ${name}`,
+      { targetId: result.group.id }
+    );
+
     return NextResponse.json({ ok: true, id: result.group.id });
   }
 
@@ -232,6 +242,15 @@ export async function POST(request: NextRequest) {
       returnUrl: `${siteUrl}/confirmation?ref=${bookingId}`,
       userFlow: "PUSH_MESSAGE",
     });
+
+    await logAdminActivity(
+      request,
+      "manual_booking_created",
+      weeks > 1
+        ? `Sendte betalingsforespørsel for squash ${time} hver uke i ${validOccurrences.length} uker fra ${date} til ${name}`
+        : `Sendte betalingsforespørsel for squash ${time}, ${date} til ${name}`,
+      { targetId: bookingId }
+    );
 
     return NextResponse.json({
       ok: true,

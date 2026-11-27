@@ -5,6 +5,7 @@ import styles from "../admin.module.css";
 const SUB_TABS = [
   { key: "turneringer", label: "Turneringer", href: "/admin/koder/turneringer" },
   { key: "klippekort", label: "Klippekort", href: "/admin/koder/klippekort" },
+  { key: "solgte-klippekort", label: "Solgte klippekort", href: "/admin/koder/solgte-klippekort" },
 ] as const;
 
 export type KoderTabKey = (typeof SUB_TABS)[number]["key"];

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getRepository } from "@/lib/db";
 import { hashPassword } from "@/lib/auth/password";
+import { logAdminActivity } from "@/lib/auth/activityLog";
 import type { AdminRole } from "@/lib/db/types";
 
 export const dynamic = "force-dynamic";
@@ -72,6 +73,13 @@ export async function POST(request: NextRequest) {
 
   const { hash, salt } = await hashPassword(password);
   const user = await repo.createAdminUser({ email, name, passwordHash: hash, passwordSalt: salt, role });
+
+  await logAdminActivity(
+    request,
+    "admin_user_created",
+    `Opprettet administrator ${user.name} (${user.email}, rolle: ${role === "full" ? "full administrator" : "kun bookinger"})`,
+    { targetId: user.id }
+  );
 
   return NextResponse.json({
     ok: true,

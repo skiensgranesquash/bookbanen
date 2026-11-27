@@ -5,6 +5,7 @@ import { getRepository } from "@/lib/db";
 import { TIME_ZONE } from "@/lib/config";
 import { isValidBookingDateString, isWithinOpeningHours, rangeFromLabels } from "@/lib/slots";
 import { effectiveHoursForDate, getHoursContext } from "@/lib/settings/openingHours";
+import { logAdminActivity } from "@/lib/auth/activityLog";
 import type { TimeRange } from "@/lib/db/types";
 
 export const dynamic = "force-dynamic";
@@ -126,5 +127,15 @@ export async function POST(request: NextRequest) {
       { status: 409 }
     );
   }
+
+  await logAdminActivity(
+    request,
+    "block_created",
+    `Blokkerte ${fromDate === toDate ? fromDate : `${fromDate}–${toDate}`}${
+      wholeDay ? " (hele dagen)" : ` ${body.startTime}–${body.endTime}`
+    } – «${note}»`,
+    { targetId: result.group.id }
+  );
+
   return NextResponse.json({ ok: true, id: result.group.id });
 }
