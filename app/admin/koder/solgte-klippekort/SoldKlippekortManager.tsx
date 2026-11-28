@@ -66,6 +66,9 @@ export default function SoldKlippekortManager() {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
+  const [resendingId, setResendingId] = useState<string | null>(null);
+  const [resendMessage, setResendMessage] = useState<{ id: string; ok: boolean; text: string } | null>(null);
+
   async function load(searchValue: string, statusValue: KlippekortStatus | "") {
     setLoading(true);
     setError(null);
@@ -108,6 +111,31 @@ export default function SoldKlippekortManager() {
       cancelled = true;
     };
   }, [selectedId]);
+
+  /**
+   * Sender kvittering + kode på nytt for ETT klippekort - se
+   * app/api/admin/klippekort/[id]/resend/route.ts. Kun ment for de
+   * (sjeldne) tilfellene en kunde sier de ikke fikk e-posten, eller har
+   * rotet bort koden - se saken med Anders der Mailjet-nøklene manglet i
+   * produksjon.
+   */
+  async function handleResend(id: string) {
+    setResendingId(id);
+    setResendMessage(null);
+    try {
+      const res = await fetch(`/api/admin/klippekort/${id}/resend`, { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setResendMessage({ id, ok: false, text: data.error ?? "Kunne ikke sende e-post." });
+        return;
+      }
+      setResendMessage({ id, ok: true, text: "Sendt på nytt." });
+    } catch {
+      setResendMessage({ id, ok: false, text: "Kunne ikke sende akkurat nå." });
+    } finally {
+      setResendingId(null);
+    }
+  }
 
   return (
     <>
@@ -180,6 +208,29 @@ export default function SoldKlippekortManager() {
                     <div className={styles.bookingMeta}>
                       {c.remainingKlipp} av {c.quantity} klipp igjen &middot; {formatKr(c.priceOre)} kr &middot; gyldig{" "}
                       {formatOslo(c.validFrom, "d. MMM yyyy")}–{formatOslo(c.validTo, "d. MMM yyyy")}
+                    </div>
+                    <div
+                      style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        disabled={c.status !== "confirmed" || resendingId === c.id}
+                        onClick={() => handleResend(c.id)}
+                        title={
+                          c.status !== "confirmed"
+                            ? "Kan bare ettersendes for bekreftede (betalte) klippekort"
+                            : undefined
+                        }
+                      >
+                        {resendingId === c.id ? "Sender …" : "Send e-post på nytt"}
+                      </button>
+                      {resendMessage?.id === c.id && (
+                        <span className={resendMessage.ok ? styles.bookingMeta : styles.error}>
+                          {resendMessage.text}
+                        </span>
+                      )}
                     </div>
                   </div>
                 ))}

@@ -28,18 +28,24 @@ interface SendEmailInput {
   attachments?: MailjetAttachment[];
 }
 
-export async function sendEmail(input: SendEmailInput): Promise<void> {
+export interface SendEmailResult {
+  ok: boolean;
+  /** Menneskelesbar forklaring på hva som gikk galt - tom streng ved suksess. */
+  message: string;
+}
+
+export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult> {
   const apiKey = process.env.MAILJET_API_KEY;
   const secretKey = process.env.MAILJET_SECRET_KEY;
   const senderEmail = process.env.MAILJET_SENDER_EMAIL;
   const senderName = process.env.MAILJET_SENDER_NAME ?? "Bookbanen";
 
   if (!apiKey || !secretKey || !senderEmail) {
-    console.error(
-      "[email] Mailjet er ikke konfigurert (MAILJET_API_KEY/MAILJET_SECRET_KEY/MAILJET_SENDER_EMAIL mangler) - hoppet over sending til",
-      input.to
-    );
-    return;
+    const message =
+      "Mailjet er ikke konfigurert (MAILJET_API_KEY/MAILJET_SECRET_KEY/MAILJET_SENDER_EMAIL mangler) - hoppet over sending til " +
+      input.to;
+    console.error("[email]", message);
+    return { ok: false, message };
   }
 
   const auth = Buffer.from(`${apiKey}:${secretKey}`).toString("base64");
@@ -65,11 +71,37 @@ export async function sendEmail(input: SendEmailInput): Promise<void> {
       }),
     });
 
+    const text = await res.text().catch(() => "");
+
     if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      console.error(`[email] Mailjet svarte ${res.status} ved sending til ${input.to}:`, text);
+      const message = `Mailjet svarte ${res.status} ved sending til ${input.to}: ${text.slice(0, 500)}`;
+      console.error("[email]", message);
+      return { ok: false, message };
     }
+
+    // Mailjet kan svare 200 OK på selve HTTP-kallet, men likevel feile PER
+    // MELDING (f.eks. avvist avsenderadresse, ugyldig mottaker) - sjekkes
+    // derfor eksplisitt, samme mønster som i
+    // app/api/admin/settings/mailjet/test/route.ts.
+    let parsed: { Messages?: Array<{ Status?: string; Errors?: Array<{ ErrorMessage?: string }> }> } = {};
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      // Ikke JSON - res.ok var likevel true, så vi regner sendingen som
+      // vellykket (vi har ingenting mer å tolke).
+    }
+    const result = parsed.Messages?.[0];
+    if (result && result.Status !== "success") {
+      const errorTexts = result.Errors?.map((e) => e.ErrorMessage).filter(Boolean).join(" ");
+      const message = `Mailjet tok imot kallet, men meldingen feilet ved sending til ${input.to}: ${errorTexts || "ukjent feil"}`;
+      console.error("[email]", message);
+      return { ok: false, message };
+    }
+
+    return { ok: true, message: "" };
   } catch (err) {
-    console.error(`[email] klarte ikke sende e-post til ${input.to}:`, err);
+    const message = `klarte ikke sende e-post til ${input.to}: ${err instanceof Error ? err.message : String(err)}`;
+    console.error("[email]", message);
+    return { ok: false, message };
   }
 }

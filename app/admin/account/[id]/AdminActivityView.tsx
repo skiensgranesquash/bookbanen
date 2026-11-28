@@ -15,7 +15,8 @@ type AdminActivityAction =
   | "block_created"
   | "admin_user_created"
   | "admin_user_updated"
-  | "admin_user_deleted";
+  | "admin_user_deleted"
+  | "klippekort_email_resent";
 
 const ACTION_LABEL: Record<AdminActivityAction, string> = {
   login: "Innlogging",
@@ -27,6 +28,7 @@ const ACTION_LABEL: Record<AdminActivityAction, string> = {
   admin_user_created: "Opprettet administrator",
   admin_user_updated: "Endret administrator",
   admin_user_deleted: "Slettet administrator",
+  klippekort_email_resent: "Sendte klippekort-e-post på nytt",
 };
 
 interface ActivityRow {

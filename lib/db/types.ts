@@ -234,7 +234,8 @@ export type AdminActivityAction =
   | "block_created"
   | "admin_user_created"
   | "admin_user_updated"
-  | "admin_user_deleted";
+  | "admin_user_deleted"
+  | "klippekort_email_resent";
 
 /**
  * Én logget administratorhandling (se app/admin/account/[id]/AdminActivityView.tsx,

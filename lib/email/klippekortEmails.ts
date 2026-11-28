@@ -1,5 +1,6 @@
 import "server-only";
 import { sendEmail } from "./mailjet";
+import type { SendEmailResult } from "./mailjet";
 import { generateKlippekortPdf } from "@/lib/pdf/klippekortPdf";
 import { CLUB_NAME, VENUE_NAME } from "@/lib/config";
 import type { Klippekort } from "@/lib/db/types";
@@ -14,7 +15,7 @@ function formatKr(ore: number): string {
  * en EGEN e-post rett etter denne. Viser ALDRI klippekortkoden selv (den
  * ligger kun i klippekort-mailen, se sendKlippekortCardEmail under).
  */
-export async function sendKlippekortReceiptEmail(klippekort: Klippekort): Promise<void> {
+export async function sendKlippekortReceiptEmail(klippekort: Klippekort): Promise<SendEmailResult> {
   const subject = `Kvittering – klippekort, ${CLUB_NAME}`;
   const text = [
     `Hei ${klippekort.buyerName},`,
@@ -45,7 +46,7 @@ export async function sendKlippekortReceiptEmail(klippekort: Klippekort): Promis
     <p>${CLUB_NAME} – ${VENUE_NAME}</p>
   `;
 
-  await sendEmail({ to: klippekort.buyerEmail, toName: klippekort.buyerName, subject, textBody: text, htmlBody: html });
+  return sendEmail({ to: klippekort.buyerEmail, toName: klippekort.buyerName, subject, textBody: text, htmlBody: html });
 }
 
 /**
@@ -53,7 +54,7 @@ export async function sendKlippekortReceiptEmail(klippekort: Klippekort): Promis
  * klippekortet vedlagt som PDF (se lib/pdf/klippekortPdf.ts). Viser ALDRI
  * prisen (den ligger kun i kvitteringen).
  */
-export async function sendKlippekortCardEmail(klippekort: Klippekort): Promise<void> {
+export async function sendKlippekortCardEmail(klippekort: Klippekort): Promise<SendEmailResult> {
   const subject = `Klippekortet ditt – ${klippekort.batchName}`;
   const codeDisplay = klippekort.code.toUpperCase().split("-").join(" · ");
 
@@ -91,7 +92,7 @@ export async function sendKlippekortCardEmail(klippekort: Klippekort): Promise<v
   try {
     const pdfBytes = await generateKlippekortPdf(klippekort);
     const base64 = Buffer.from(pdfBytes).toString("base64");
-    await sendEmail({
+    return sendEmail({
       to: klippekort.buyerEmail,
       toName: klippekort.buyerName,
       subject,
@@ -101,7 +102,7 @@ export async function sendKlippekortCardEmail(klippekort: Klippekort): Promise<v
     });
   } catch (err) {
     console.error("[email] klarte ikke generere/sende klippekort-PDF, sender uten vedlegg:", err);
-    await sendEmail({ to: klippekort.buyerEmail, toName: klippekort.buyerName, subject, textBody: text, htmlBody: html });
+    return sendEmail({ to: klippekort.buyerEmail, toName: klippekort.buyerName, subject, textBody: text, htmlBody: html });
   }
 }
 
