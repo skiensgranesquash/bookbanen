@@ -45,6 +45,10 @@ export default function VippsSettingsForm() {
   const [savingPaymentHold, setSavingPaymentHold] = useState(false);
   const [paymentHoldMessage, setPaymentHoldMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const [testEmailTo, setTestEmailTo] = useState("");
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [testEmailMessage, setTestEmailMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
   async function loadStatus() {
     setLoadingStatus(true);
     try {
@@ -202,6 +206,24 @@ export default function VippsSettingsForm() {
       setPaymentHoldMessage({ ok: false, text: "Kunne ikke lagre akkurat nå." });
     } finally {
       setSavingPaymentHold(false);
+    }
+  }
+
+  async function handleSendTestEmail() {
+    setSendingTestEmail(true);
+    setTestEmailMessage(null);
+    try {
+      const res = await fetch("/api/admin/settings/mailjet/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ to: testEmailTo }),
+      });
+      const data = (await res.json()) as { ok: boolean; message?: string };
+      setTestEmailMessage({ ok: data.ok, text: data.message ?? (data.ok ? "Sendt." : "Ukjent feil.") });
+    } catch {
+      setTestEmailMessage({ ok: false, text: "Kunne ikke teste akkurat nå." });
+    } finally {
+      setSendingTestEmail(false);
     }
   }
 
@@ -394,6 +416,37 @@ export default function VippsSettingsForm() {
             {savingPaymentHold ? "Lagrer …" : "Lagre"}
           </button>
         </form>
+      </div>
+
+      <div className={styles.card}>
+        <h2 style={{ marginTop: 0, fontSize: "1.1rem" }}>E-post (Mailjet)</h2>
+        <p className={styles.bookingMeta}>
+          Sender en ekte testepost via samme Mailjet-oppsett som kvitteringer og klippekort bruker, og viser
+          nøyaktig hva Mailjet svarer – praktisk når en kunde sier de ikke fikk noen e-post.
+        </p>
+        <div className={styles.formRow}>
+          <label htmlFor="test-email-to">Send til</label>
+          <input
+            id="test-email-to"
+            type="email"
+            value={testEmailTo}
+            onChange={(e) => setTestEmailTo(e.target.value)}
+            placeholder="din@epost.no"
+          />
+        </div>
+        <button
+          type="button"
+          className={styles.secondaryButton}
+          onClick={handleSendTestEmail}
+          disabled={sendingTestEmail || !testEmailTo.includes("@")}
+        >
+          {sendingTestEmail ? "Sender …" : "Send testepost"}
+        </button>
+        {testEmailMessage && (
+          <p className={testEmailMessage.ok ? styles.bookingMeta : styles.error} style={{ marginTop: 10 }}>
+            {testEmailMessage.text}
+          </p>
+        )}
       </div>
         </div>
       </main>
