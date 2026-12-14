@@ -83,6 +83,7 @@ export async function GET(request: NextRequest) {
       note: g.note,
       opponentName: g.opponentName,
       tournamentId: g.tournamentId,
+      klippekortId: g.klippekortId,
       createdAt: g.createdAt,
       slots: g.slots
         .map((s) => ({ startTime: s.startTime, endTime: s.endTime }))

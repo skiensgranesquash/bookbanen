@@ -448,15 +448,41 @@ body:has(.passwordResetBanner) .topBar {
   gap: 10px;
 }
 
+/* "Siste bookinger"-boksen skal oppfore seg som leaderboardList under
+   (fast hoyde, skroller internt i stedet for a vokse ubegrenset) - egen
+   klasse i stedet for a endre .bookingList selv, siden den ogsa brukes
+   UTEN skroll andre steder (AdminActivityView.tsx,
+   SoldKlippekortManager.tsx sin klippekort-detaljvisning). */
+.recentBookingsScroll {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
 .bookingRow {
+  position: relative;
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 12px 14px;
+  padding: 10px 92px 10px 14px;
+}
+
+.bookingRowLine1 {
+  font-size: 0.95rem;
+}
+
+.bookingRowLine2 {
+  margin-top: 4px;
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
+  align-items: center;
   flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.bookingRowCancel {
+  position: absolute;
+  top: 10px;
+  right: 10px;
 }
 
 .bookingMeta {

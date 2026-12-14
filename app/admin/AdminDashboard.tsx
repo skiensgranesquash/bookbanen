@@ -29,8 +29,24 @@ export interface BookingRow {
   note: string | null;
   /** Satt kun for en turneringsbooking (se lib/settings/tournament.ts) – hvem kunden møter. */
   opponentName: string | null;
+  /** Satt kun for en turneringsbooking – hvilken turnering (se Tournament i lib/db/types.ts). */
+  tournamentId: string | null;
+  /** Satt kun nar bookingen ble betalt med et klippekort i stedet for ekte betaling (se Klippekort i lib/db/types.ts). */
+  klippekortId: string | null;
   createdAt: string;
   slots: SlotInfo[];
+}
+
+/**
+ * Teksten som vises der prisen normalt star i "Siste bookinger". En
+ * klippekort- eller turneringsbooking har totalAmountOre 0 fordi det
+ * aldri tas noen ekte betaling - uten denne fremsto det som om bookingen
+ * var gratis/uforklart, i stedet for a vise HVORFOR den ikke kostet noe.
+ */
+function paymentLabel(booking: BookingRow): string {
+  if (booking.totalAmountOre === 0 && booking.klippekortId) return "Klippekort";
+  if (booking.totalAmountOre === 0 && booking.tournamentId) return "Turneringskode";
+  return formatPriceOre(booking.totalAmountOre);
 }
 
 function formatSlot(slot: SlotInfo): string {
@@ -322,42 +338,41 @@ export default function AdminDashboard() {
 
               {!historyLoading && visibleBookings.length === 0 && <p>Ingen bookinger å vise.</p>}
 
-              <div className={styles.bookingList}>
+              <div className={`${styles.bookingList} ${styles.recentBookingsScroll}`}>
                 {visibleBookings.map((booking) => {
                   const label = `${booking.customerName} – ${booking.slots.length > 1 ? `${booking.slots.length} økter` : formatSlot(booking.slots[0])}`;
+                  const whenPlayed =
+                    booking.slots.length > 1
+                      ? `${booking.slots.length} økter, første ${formatSlot(booking.slots[0])}`
+                      : formatSlot(booking.slots[0]);
                   const badge = statusBadge(booking);
 
                   return (
                     <div key={booking.id} className={styles.bookingRow}>
-                      <div>
-                        <strong>{booking.customerName}</strong>
-                        <span className={`${styles.badge} ${styles[badge.className]}`}>{badge.label}</span>
-                        {booking.kind === "recurring" && (
-                          <span className={`${styles.badge} ${styles.badgeBlock}`}>Gjentakende ({booking.slots.length})</span>
-                        )}
-
-                        <div className={styles.bookingMeta}>
-                          {booking.customerPhone} &middot; {formatPriceOre(booking.totalAmountOre)} &middot; booket{" "}
-                          {formatOslo(booking.createdAt, "d. MMM yyyy 'kl.' HH:mm")}
-                        </div>
-
-                        <div className={styles.slotDates}>
-                          {booking.slots.map((s) => (
-                            <div key={s.startTime}>{formatSlot(s)}</div>
-                          ))}
-                        </div>
-                      </div>
-
                       {(booking.status === "pending" || booking.status === "confirmed") && (
                         <button
                           type="button"
-                          className={styles.dangerButton}
+                          className={`${styles.dangerButton} ${styles.bookingRowCancel}`}
                           disabled={cancellingId === booking.id}
                           onClick={() => handleCancel(booking.id, label)}
                         >
                           {cancellingId === booking.id ? "Avlyser …" : "Avlys"}
                         </button>
                       )}
+
+                      <div className={styles.bookingRowLine1}>
+                        <strong>{booking.customerName}</strong> – {whenPlayed}
+                      </div>
+
+                      <div className={styles.bookingRowLine2}>
+                        <span className={`${styles.badge} ${styles[badge.className]}`}>{badge.label}</span>
+                        {booking.kind === "recurring" && (
+                          <span className={`${styles.badge} ${styles.badgeBlock}`}>Gjentakende ({booking.slots.length})</span>
+                        )}
+                        <span>
+                          {paymentLabel(booking)} &middot; booket {formatOslo(booking.createdAt, "d. MMM yyyy 'kl.' HH:mm")}
+                        </span>
+                      </div>
                     </div>
                   );
                 })}

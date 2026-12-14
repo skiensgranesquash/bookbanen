@@ -1,0 +1,21 @@
+-- Ytelsesfiks: lib/db/supabase.ts sin listGroups() (brukt av
+-- app/api/admin/bookings/route.ts - selve grunnlaget for HELE
+-- admin-oversikten: kalenderen, "Mest aktive bookere", "Siste bookinger"
+-- OG stat-boksene) henter FORST group_id-ene til alle slots innenfor et
+-- datovindu via "select group_id from booking_slots where start_time >= ?
+-- and start_time < ?".
+--
+-- booking_slots_conflict_check_idx (0005_add_booking_slots_index.sql)
+-- dekker IKKE denne sporringen - den leder med court_id/blocks_time, som
+-- ikke er en del av dette filteret i det hele tatt, sa Postgres kan ikke
+-- bruke den effektivt her. booking_slots_group_id_idx (0001_init.sql)
+-- hjelper heller ikke, siden sporringen filtrerer pa start_time, ikke
+-- group_id.
+--
+-- Resultatet er at Postgres har matt lese gjennom HELE booking_slots-
+-- tabellen pa HVERT ENESTE kall til adminoversikten, og blir tregere og
+-- tregere etter hvert som historikken vokser - mest sannsynlig
+-- hovedarsaken til den gjentatte opplevelsen av at "appen bruker
+-- uforholdsmessig lang tid pa a hente ut tider og info".
+create index if not exists booking_slots_start_time_idx
+  on booking_slots (start_time);
