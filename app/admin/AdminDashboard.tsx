@@ -267,6 +267,7 @@ export default function AdminDashboard() {
           {!loading && !error && (
             <BookingsInsights
               bookings={bookings}
+              historyBookings={historyBookings}
               onChanged={loadBookings}
               onCancel={handleCancel}
               hoursContext={hoursContext}

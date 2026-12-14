@@ -211,8 +211,23 @@ type ModalState =
       durationMinutes: number;
     };
 
+/** Minimal lokal kopi av Tournament (se lib/db/types.ts) - kun feltene denne komponenten faktisk trenger, samme monster som TournamentsManager.tsx. */
+interface TournamentLite {
+  id: string;
+  name: string;
+  active: boolean;
+}
+
 interface BookingsInsightsProps {
   bookings: BookingRow[];
+  /**
+   * ALL bookinghistorikk (ikke begrenset til vinduet rundt dagens dato som
+   * `bookings` over er) - samme datasett som "Siste bookinger"/"Mest
+   * aktive bookere" bruker (se AdminDashboard.tsx sin historyBookings).
+   * Brukt her KUN til a telle turneringskamper per aktiv turnering, slik
+   * at kamper langt fram eller tilbake i tid ikke mistes.
+   */
+  historyBookings: BookingRow[];
   /** Kalles etter at admin har booket, redigert eller avlyst en tid fra kalenderen/agenda-panelet, slik at AdminDashboard kan laste inn bookinger på nytt. */
   onChanged: () => void;
   /** Avlyser en booking (samme funksjon som brukes i bookinglisten nederst – viser bekreftelsesdialog og refunderer ved behov). */
@@ -237,8 +252,109 @@ function currentWeekStart(): Date {
 /** Antall uker kalenderen viser: inneværende uke + de 4 neste – et fast, ikke-bladbart vindu (ingen historikk), se BookingsInsights.tsx sin bruk av dette under. */
 const CALENDAR_WEEKS = 5;
 
-export default function BookingsInsights({ bookings, onChanged, onCancel, hoursContext }: BookingsInsightsProps) {
+export default function BookingsInsights({ bookings, historyBookings, onChanged, onCancel, hoursContext }: BookingsInsightsProps) {
   const [selectedDate, setSelectedDate] = useState(() => todayInClubTimeZone());
+
+  // ---- Nye stat-bokser: "Solgte klippekort" og "Bookede turneringskamper" ----
+  // Begge er FULL ADMIN-bare data (se app/api/admin/klippekort/route.ts og
+  // app/api/admin/tournaments/route.ts - ingen av dem er i noen av
+  // BOOKINGS_ONLY_ALLOWED_*-listene i middleware.ts), sa en begrenset
+  // ("bookings_only") administrator far 403 pa begge - hadtert under ved
+  // at boksene rett og slett ikke vises (null = ikke tilgjengelig/ikke
+  // lastet enna), i stedet for a vise en feilmelding midt i oversikten.
+  const [klippekortCount, setKlippekortCount] = useState<number | null>(null);
+  const [klippekortIsNew, setKlippekortIsNew] = useState(false);
+  const [tournamentsList, setTournamentsList] = useState<TournamentLite[] | null>(null);
+  // null = ingen modal apen, "tournaments" = oversikt over aktive
+  // turneringer, en turnerings-id = kampdetaljer for akkurat den.
+  const [tournamentDrill, setTournamentDrill] = useState<null | "tournaments" | string>(null);
+
+  // Alle solgte klippekort, ALL TID (kun bekreftede/betalte) - IKKE
+  // begrenset til aktive perioder eller inneverende maned (avklart med
+  // Helge). "(ny)" vises nar det er solgt et nytt (bekreftet) klippekort
+  // siden DENNE administratoren sist var inne pa oversikten (se
+  // app/api/admin/dashboard/klippekort-seen/route.ts - egen, PER ADMIN
+  // lagret "sist sett"-tid, ikke delt mellom administratorer).
+  useEffect(() => {
+    let cancelled = false;
+
+    async function run() {
+      try {
+        const seenRes = await fetch("/api/admin/dashboard/klippekort-seen", { cache: "no-store" });
+        const seenData = seenRes.ok ? ((await seenRes.json()) as { lastSeenAt: string | null }) : null;
+        const previousSeenAt = seenData?.lastSeenAt ?? null;
+
+        const cardsRes = await fetch("/api/admin/klippekort", { cache: "no-store" });
+        if (!cardsRes.ok) return; // trolig 403 (begrenset administrator) - boksen vises da bare ikke
+        const cardsData = (await cardsRes.json()) as { cards: Array<{ status: string; createdAt: string }> };
+        if (cancelled) return;
+
+        const confirmed = cardsData.cards.filter((c) => c.status === "confirmed");
+        setKlippekortCount(confirmed.length);
+
+        const newestCreatedAt = confirmed.reduce<string | null>(
+          (max, c) => (max === null || c.createdAt > max ? c.createdAt : max),
+          null
+        );
+        setKlippekortIsNew(previousSeenAt !== null && newestCreatedAt !== null && newestCreatedAt > previousSeenAt);
+
+        // Registrerer besoket FORST ETTER at "(ny)"-sjekken over er gjort
+        // ferdig med FORRIGE besokstidspunkt - ellers ville "(ny)" aldri
+        // fatt vist seg i det hele tatt.
+        await fetch("/api/admin/dashboard/klippekort-seen", { method: "POST" });
+      } catch {
+        // Ikke kritisk - boksen vises da bare ikke, se kommentaren over.
+      }
+    }
+
+    run();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Aktive turneringer - brukt bade til tallet i stat-boksen og til
+  // nedtrekket/drilldown-modalen under.
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/admin/tournaments", { cache: "no-store" })
+      .then((res) => (res.ok ? (res.json() as Promise<{ tournaments: TournamentLite[] }>) : null))
+      .then((data) => {
+        if (!cancelled && data) setTournamentsList(data.tournaments);
+      })
+      .catch(() => {
+        // Ikke kritisk - se kommentaren over.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Antall bekreftede turneringskamper booket inn i hver AKTIVE turnering
+  // (se Tournament.active i lib/db/types.ts) - beregnet fra
+  // historyBookings (ALL historikk, samme datasett som "Siste bookinger"/
+  // "Mest aktive bookere" bruker) i stedet for `bookings`, som kun dekker
+  // et vindu rundt dagens dato og derfor kunne mistet kamper langt fram
+  // eller tilbake i tid.
+  const tournamentStats = useMemo(() => {
+    if (!tournamentsList) return null;
+    const activeTournaments = tournamentsList.filter((t) => t.active);
+    const counts = new Map<string, number>();
+    for (const b of historyBookings) {
+      if (b.status !== "confirmed" || !b.tournamentId) continue;
+      counts.set(b.tournamentId, (counts.get(b.tournamentId) ?? 0) + 1);
+    }
+    const breakdown = activeTournaments.map((t) => ({ id: t.id, name: t.name, count: counts.get(t.id) ?? 0 }));
+    const total = breakdown.reduce((sum, t) => sum + t.count, 0);
+    return { total, breakdown };
+  }, [tournamentsList, historyBookings]);
+
+  const tournamentMatchesForDrill = useMemo(() => {
+    if (!tournamentDrill || tournamentDrill === "tournaments") return [];
+    return historyBookings
+      .filter((b) => b.status === "confirmed" && b.tournamentId === tournamentDrill)
+      .sort((a, b) => (a.slots[0]?.startTime ?? "").localeCompare(b.slots[0]?.startTime ?? ""));
+  }, [tournamentDrill, historyBookings]);
 
   // Hvilken "side" av det faste CALENDAR_WEEKS-vinduet som vises - 0 er
   // inneværende uke (standard ved hver innlasting). Admin kan bla fremover
@@ -693,6 +809,25 @@ export default function BookingsInsights({ bookings, onChanged, onCancel, hoursC
           <div className={styles.statTileValue}>{stats.month}</div>
           <div className={styles.statTileLabel}>Bookinger denne måneden</div>
         </div>
+        {klippekortCount !== null && (
+          <div className={styles.statTile}>
+            <div className={styles.statTileValue}>{klippekortCount}</div>
+            <div className={styles.statTileLabel}>
+              Solgte klippekort
+              {klippekortIsNew && <span className={styles.statTileNewBadge}> (ny)</span>}
+            </div>
+          </div>
+        )}
+        {tournamentStats !== null && (
+          <button
+            type="button"
+            className={`${styles.statTile} ${styles.statTileClickable}`}
+            onClick={() => setTournamentDrill("tournaments")}
+          >
+            <div className={styles.statTileValue}>{tournamentStats.total}</div>
+            <div className={styles.statTileLabel}>Bookede turneringskamper</div>
+          </button>
+        )}
       </div>
 
       <div className={styles.calendarAgendaRow}>
@@ -1255,6 +1390,79 @@ export default function BookingsInsights({ bookings, onChanged, onCancel, hoursC
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {tournamentDrill === "tournaments" && tournamentStats && (
+        <div className={styles.modalOverlay} onClick={() => setTournamentDrill(null)}>
+          <div className={styles.modalCard} style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0, fontSize: "1rem" }}>Bookede turneringskamper</h3>
+            {tournamentStats.breakdown.length === 0 && (
+              <p className={styles.bookingMeta}>Ingen aktive turneringer akkurat nå.</p>
+            )}
+            {tournamentStats.breakdown.length > 0 && (
+              <div className={styles.leaderboardList}>
+                {tournamentStats.breakdown.map((t) => (
+                  <div
+                    key={t.id}
+                    className={styles.leaderboardRow}
+                    style={{ cursor: "pointer" }}
+                    onClick={() => setTournamentDrill(t.id)}
+                  >
+                    <div className={styles.leaderboardInfo}>
+                      <div className={styles.leaderboardName}>{t.name}</div>
+                    </div>
+                    <span className={styles.leaderboardCount}>
+                      {t.count} {t.count === 1 ? "kamp" : "kamper"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div style={{ marginTop: 12 }}>
+              <button type="button" className={styles.secondaryButton} onClick={() => setTournamentDrill(null)}>
+                Lukk
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {typeof tournamentDrill === "string" && tournamentDrill !== "tournaments" && (
+        <div className={styles.modalOverlay} onClick={() => setTournamentDrill(null)}>
+          <div className={styles.modalCard} style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0, fontSize: "1rem" }}>
+              {tournamentStats?.breakdown.find((t) => t.id === tournamentDrill)?.name ?? "Turnering"}
+            </h3>
+            {tournamentMatchesForDrill.length === 0 && (
+              <p className={styles.bookingMeta}>Ingen bekreftede kamper booket i denne turneringen ennå.</p>
+            )}
+            {tournamentMatchesForDrill.length > 0 && (
+              <div className={styles.leaderboardList}>
+                {tournamentMatchesForDrill.map((m) => (
+                  <div key={m.id} className={styles.leaderboardRow}>
+                    <div className={styles.leaderboardInfo}>
+                      <div className={styles.leaderboardName}>
+                        {m.customerName}
+                        {m.opponentName ? ` vs ${m.opponentName}` : ""}
+                      </div>
+                      <div className={styles.leaderboardMeta}>
+                        {m.slots[0] ? formatOslo(m.slots[0].startTime, "EEEE d. MMM yyyy 'kl.' HH:mm") : ""}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+              <button type="button" className={styles.secondaryButton} onClick={() => setTournamentDrill("tournaments")}>
+                Tilbake
+              </button>
+              <button type="button" className={styles.secondaryButton} onClick={() => setTournamentDrill(null)}>
+                Lukk
+              </button>
+            </div>
           </div>
         </div>
       )}

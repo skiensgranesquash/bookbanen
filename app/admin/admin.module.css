@@ -874,21 +874,36 @@ body:has(.passwordResetBanner) .topBar {
   min-width: 140px;
   background: var(--available);
   border-radius: 12px;
-  padding: 14px 16px;
+  padding: 6px 16px;
   text-align: center;
 }
 
+/* Gjor at .statTile kan rendres som en <button> (turneringskamper-boksen,
+   som kan trykkes for a apne drilldown-modalen) uten a arve nettleserens
+   standard knapp-utseende - bakgrunn/avrunding/padding kommer fortsatt fra
+   .statTile selv, siden begge klassene star pa samme element. */
+.statTileClickable {
+  border: none;
+  cursor: pointer;
+  font: inherit;
+}
+
+.statTileNewBadge {
+  color: var(--brand);
+  font-weight: 700;
+}
+
 .statTileValue {
-  font-size: 1.8rem;
+  font-size: 1.25rem;
   font-weight: 700;
   color: var(--brand);
   line-height: 1.1;
 }
 
 .statTileLabel {
-  font-size: 0.8rem;
+  font-size: 0.72rem;
   color: var(--muted);
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 /* ---- Oversikt: bookingkalender (med markører per dag) ---- */
