@@ -14,7 +14,7 @@ import {
 } from "date-fns";
 import { nb } from "date-fns/locale";
 import styles from "./admin.module.css";
-import { formatOslo } from "@/lib/formatting";
+import { formatOslo, formatPriceOre } from "@/lib/formatting";
 import { durationMinutesToSlots, MAX_RECURRING_WEEKS, SLOT_LENGTH_MINUTES } from "@/lib/config";
 import { generateWeeklyDates, isWithinOpeningHours, occurrenceRange, todayInClubTimeZone } from "@/lib/slots";
 import { useSlotMerging, type SlotVisualState } from "@/lib/useSlotMerging";
@@ -218,6 +218,18 @@ interface TournamentLite {
   active: boolean;
 }
 
+/** Minimal lokal kopi av det app/api/admin/klippekort/route.ts returnerer - kun feltene som vises i "Solgte klippekort"-detaljmodalen. */
+interface KlippekortCardLite {
+  id: string;
+  status: string;
+  buyerName: string;
+  code: string;
+  quantity: number;
+  remainingKlipp: number;
+  priceOre: number;
+  createdAt: string;
+}
+
 interface BookingsInsightsProps {
   bookings: BookingRow[];
   /**
@@ -262,8 +274,9 @@ export default function BookingsInsights({ bookings, historyBookings, onChanged,
   // ("bookings_only") administrator far 403 pa begge - hadtert under ved
   // at boksene rett og slett ikke vises (null = ikke tilgjengelig/ikke
   // lastet enna), i stedet for a vise en feilmelding midt i oversikten.
-  const [klippekortCount, setKlippekortCount] = useState<number | null>(null);
+  const [klippekortCards, setKlippekortCards] = useState<KlippekortCardLite[] | null>(null);
   const [klippekortIsNew, setKlippekortIsNew] = useState(false);
+  const [klippekortDrillOpen, setKlippekortDrillOpen] = useState(false);
   const [tournamentsList, setTournamentsList] = useState<TournamentLite[] | null>(null);
   // null = ingen modal apen, "tournaments" = oversikt over aktive
   // turneringer, en turnerings-id = kampdetaljer for akkurat den.
@@ -286,11 +299,11 @@ export default function BookingsInsights({ bookings, historyBookings, onChanged,
 
         const cardsRes = await fetch("/api/admin/klippekort", { cache: "no-store" });
         if (!cardsRes.ok) return; // trolig 403 (begrenset administrator) - boksen vises da bare ikke
-        const cardsData = (await cardsRes.json()) as { cards: Array<{ status: string; createdAt: string }> };
+        const cardsData = (await cardsRes.json()) as { cards: KlippekortCardLite[] };
         if (cancelled) return;
 
         const confirmed = cardsData.cards.filter((c) => c.status === "confirmed");
-        setKlippekortCount(confirmed.length);
+        setKlippekortCards(confirmed);
 
         const newestCreatedAt = confirmed.reduce<string | null>(
           (max, c) => (max === null || c.createdAt > max ? c.createdAt : max),
@@ -355,6 +368,13 @@ export default function BookingsInsights({ bookings, historyBookings, onChanged,
       .filter((b) => b.status === "confirmed" && b.tournamentId === tournamentDrill)
       .sort((a, b) => (a.slots[0]?.startTime ?? "").localeCompare(b.slots[0]?.startTime ?? ""));
   }, [tournamentDrill, historyBookings]);
+
+  // Nyeste kjøp øverst i detaljmodalen - samme rekkefølge som
+  // "Solgte klippekort"-fanen (se SoldKlippekortManager.tsx) bruker.
+  const klippekortCardsSorted = useMemo(
+    () => (klippekortCards ? [...klippekortCards].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : null),
+    [klippekortCards]
+  );
 
   // Hvilken "side" av det faste CALENDAR_WEEKS-vinduet som vises - 0 er
   // inneværende uke (standard ved hver innlasting). Admin kan bla fremover
@@ -809,14 +829,18 @@ export default function BookingsInsights({ bookings, historyBookings, onChanged,
           <div className={styles.statTileValue}>{stats.month}</div>
           <div className={styles.statTileLabel}>Bookinger denne måneden</div>
         </div>
-        {klippekortCount !== null && (
-          <div className={styles.statTile}>
-            <div className={styles.statTileValue}>{klippekortCount}</div>
+        {klippekortCards !== null && (
+          <button
+            type="button"
+            className={`${styles.statTile} ${styles.statTileClickable}`}
+            onClick={() => setKlippekortDrillOpen(true)}
+          >
+            <div className={styles.statTileValue}>{klippekortCards.length}</div>
             <div className={styles.statTileLabel}>
               Solgte klippekort
               {klippekortIsNew && <span className={styles.statTileNewBadge}> (ny)</span>}
             </div>
-          </div>
+          </button>
         )}
         {tournamentStats !== null && (
           <button
@@ -1460,6 +1484,37 @@ export default function BookingsInsights({ bookings, historyBookings, onChanged,
                 Tilbake
               </button>
               <button type="button" className={styles.secondaryButton} onClick={() => setTournamentDrill(null)}>
+                Lukk
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {klippekortDrillOpen && (
+        <div className={styles.modalOverlay} onClick={() => setKlippekortDrillOpen(false)}>
+          <div className={styles.modalCard} style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0, fontSize: "1rem" }}>Solgte klippekort</h3>
+            {(!klippekortCardsSorted || klippekortCardsSorted.length === 0) && (
+              <p className={styles.bookingMeta}>Ingen solgte klippekort ennå.</p>
+            )}
+            {klippekortCardsSorted && klippekortCardsSorted.length > 0 && (
+              <div className={styles.leaderboardList}>
+                {klippekortCardsSorted.map((c) => (
+                  <div key={c.id} className={styles.leaderboardRow}>
+                    <div className={styles.leaderboardInfo}>
+                      <div className={styles.leaderboardName}>{c.buyerName}</div>
+                      <div className={styles.leaderboardMeta}>
+                        {c.code} &middot; {c.remainingKlipp} av {c.quantity} klipp igjen &middot;{" "}
+                        {formatPriceOre(c.priceOre)} &middot; kjøpt {formatOslo(c.createdAt, "d. MMM yyyy")}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div style={{ marginTop: 12 }}>
+              <button type="button" className={styles.secondaryButton} onClick={() => setKlippekortDrillOpen(false)}>
                 Lukk
               </button>
             </div>
