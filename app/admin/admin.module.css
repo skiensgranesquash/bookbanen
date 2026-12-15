@@ -463,28 +463,27 @@ body:has(.passwordResetBanner) .topBar {
 .bookingRow {
   position: relative;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 92px 10px 14px;
+  border-radius: 8px;
+  padding: 8px 92px 8px 10px;
 }
 
 .bookingRowLine1 {
-  font-size: 0.95rem;
+  font-size: 0.9rem;
 }
 
 .bookingRowLine2 {
-  margin-top: 4px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 0.85rem;
+  font-size: 0.78rem;
   color: var(--muted);
 }
 
 .bookingRowCancel {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: 8px;
+  right: 8px;
 }
 
 .bookingMeta {
