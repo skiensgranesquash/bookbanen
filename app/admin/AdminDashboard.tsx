@@ -54,6 +54,16 @@ function formatSlot(slot: SlotInfo): string {
 }
 
 /**
+ * Kortere variant av formatSlot - uten ukedag og årstall - brukt KUN på
+ * første linje i "Siste bookinger" (se whenPlayed under), der navn+dato må
+ * dele plassen på én linje med knappen i hjørnet. formatSlot selv brukes
+ * fortsatt uendret andre steder (f.eks. Avlys-bekreftelsen).
+ */
+function formatSlotCompact(slot: SlotInfo): string {
+  return formatOslo(slot.startTime, "d. MMM 'kl.' HH:mm");
+}
+
+/**
  * Merket som vises i "Siste bookinger" – forteller HVORDAN det gikk med
  * bookingen, ikke bare rå status. En bekreftet booking skiller mellom
  * "Betalt" (vanlig kunde, via bookingsiden) og "Manuelt" (admin opprettet
@@ -344,8 +354,8 @@ export default function AdminDashboard() {
                   const label = `${booking.customerName} – ${booking.slots.length > 1 ? `${booking.slots.length} økter` : formatSlot(booking.slots[0])}`;
                   const whenPlayed =
                     booking.slots.length > 1
-                      ? `${booking.slots.length} økter, første ${formatSlot(booking.slots[0])}`
-                      : formatSlot(booking.slots[0]);
+                      ? `${booking.slots.length} økter, første ${formatSlotCompact(booking.slots[0])}`
+                      : formatSlotCompact(booking.slots[0]);
                   const badge = statusBadge(booking);
 
                   return (
