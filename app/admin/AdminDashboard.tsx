@@ -330,19 +330,7 @@ export default function AdminDashboard() {
             </div>
 
             <div className={styles.card}>
-              <div className={styles.filterRow}>
-                <h2 style={{ margin: 0, fontSize: "1.1rem" }}>Siste bookinger</h2>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() => loadHistoryBookings(historyFromDate, historyToDate)}
-                >
-                  Oppdater
-                </button>
-              </div>
-              <p className={styles.bookingMeta} style={{ marginTop: 4 }}>
-                Alle bookingforsøk, nyeste øverst – også avlyste, utløpte og de admin har registrert manuelt.
-              </p>
+              <h2 style={{ marginTop: 0, fontSize: "1.1rem" }}>Siste bookinger</h2>
 
               {historyLoading && <p>Laster …</p>}
               {historyError && <p className={styles.error}>{historyError}</p>}
@@ -360,23 +348,27 @@ export default function AdminDashboard() {
 
                   return (
                     <div key={booking.id} className={styles.bookingRow}>
-                      {(booking.status === "pending" || booking.status === "confirmed") && (
-                        <button
-                          type="button"
-                          className={`${styles.dangerButton} ${styles.bookingRowCancel}`}
-                          disabled={cancellingId === booking.id}
-                          onClick={() => handleCancel(booking.id, label)}
-                        >
-                          {cancellingId === booking.id ? "Avlyser …" : "Avlys"}
-                        </button>
-                      )}
+                      <div className={styles.bookingRowCorner}>
+                        <span className={`${styles.badge} ${styles[badge.className]}`} style={{ marginLeft: 0 }}>
+                          {badge.label}
+                        </span>
+                        {(booking.status === "pending" || booking.status === "confirmed") && (
+                          <button
+                            type="button"
+                            className={styles.dangerButton}
+                            disabled={cancellingId === booking.id}
+                            onClick={() => handleCancel(booking.id, label)}
+                          >
+                            {cancellingId === booking.id ? "Avlyser …" : "Avlys"}
+                          </button>
+                        )}
+                      </div>
 
                       <div className={styles.bookingRowLine1}>
                         <strong>{booking.customerName}</strong> – {whenPlayed}
                       </div>
 
                       <div className={styles.bookingRowLine2}>
-                        <span className={`${styles.badge} ${styles[badge.className]}`}>{badge.label}</span>
                         {booking.kind === "recurring" && (
                           <span className={`${styles.badge} ${styles.badgeBlock}`}>Gjentakende ({booking.slots.length})</span>
                         )}
